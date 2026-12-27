@@ -1,6 +1,7 @@
 package org.openstreetmap.josm.plugins.multipolygone;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -575,59 +576,48 @@ public class MultipolygonAnalyzer {
             outerRingsPerComp.add(ringsOpt.orElse(null));
         }
 
-        // Assign inner-only components to outer components via spatial containment
-        // Build a set of all outer ring nodes so we can skip boundary nodes
-        Set<Node> allOuterNodes = new HashSet<>();
-        for (List<WayChainBuilder.Ring> rings : outerRingsPerComp) {
-            if (rings == null) continue;
+        // Assign inner-only components to the outer component whose ring most closely contains them
+        Map<WayChainBuilder.Ring, Integer> ringToComp = new HashMap<>();
+        List<Integer> unbuildableComps = new ArrayList<>();
+        for (int c = 0; c < outerComponents.size(); c++) {
+            List<WayChainBuilder.Ring> rings = outerRingsPerComp.get(c);
+            if (rings == null) {
+                unbuildableComps.add(c);
+                continue;
+            }
             for (WayChainBuilder.Ring ring : rings) {
-                allOuterNodes.addAll(ring.getNodes());
+                ringToComp.put(ring, c);
             }
         }
 
+        // An inner in no outer stays a member of the original relation. That is only possible
+        // while the relation exists, so plans that would delete it are refused below.
+        Way strayInner = null;
+
         for (List<Way> innerComp : innerOnlyComponents) {
-            int bestComp = -1;
-
-            // Find a test node from the inner component that is NOT on any outer boundary
-            Node testNode = null;
-            for (Way w : innerComp) {
-                for (Node n : w.getNodes()) {
-                    if (!allOuterNodes.contains(n)) {
-                        testNode = n;
-                        break;
-                    }
-                }
-                if (testNode != null) break;
+            WayChainBuilder.Ring containing =
+                findContainingRing(innerComp.get(0).getNodes(), ringToComp.keySet());
+            int comp;
+            if (containing != null) {
+                comp = ringToComp.get(containing);
+            } else if (unbuildableComps.size() == 1) {
+                // One outer has no usable shape yet, so the inner may well be inside it.
+                // That component survives as a relation, which keeps the inner.
+                comp = unbuildableComps.get(0);
+            } else if (unbuildableComps.isEmpty()) {
+                strayInner = innerComp.get(0);
+                continue;
+            } else {
+                // Splitting could separate the inner from whichever outer it belongs to
+                return AnalyzeOutcome.skip(relation, SkipReason.OUTERS_CANT_FORM_RINGS,
+                    "way " + innerComp.get(0).getUniqueId());
             }
-
-            if (testNode != null) {
-                for (int c = 0; c < outerComponents.size(); c++) {
-                    List<WayChainBuilder.Ring> rings = outerRingsPerComp.get(c);
-                    if (rings == null) continue;
-                    for (WayChainBuilder.Ring ring : rings) {
-                        if (nodeInsidePolygon(testNode, ring.getNodes())) {
-                            bestComp = c;
-                            break;
-                        }
-                    }
-                    if (bestComp >= 0) break;
-                }
-            }
-
-            if (bestComp >= 0) {
-                outerCompInners.get(bestComp).addAll(innerComp);
-                if (debug) {
-                    TreeSet<Long> innerIds = new TreeSet<>();
-                    for (Way w : innerComp) innerIds.add(w.getUniqueId());
-                    Logging.info("  inner-only component {0} assigned to outer component {1}",
-                        innerIds, bestComp);
-                }
-            } else if (debug) {
+            outerCompInners.get(comp).addAll(innerComp);
+            if (debug) {
                 TreeSet<Long> innerIds = new TreeSet<>();
                 for (Way w : innerComp) innerIds.add(w.getUniqueId());
-                Logging.info("  inner-only component {0} orphaned (no containing outer found)", innerIds);
+                Logging.info("  inner-only component {0} assigned to outer component {1}", innerIds, comp);
             }
-            // If no containing outer found, the inner-only component is orphaned — skip it
         }
 
         // If only 1 outer component after inner assignment, use the simple single-relation path
@@ -635,7 +625,7 @@ public class MultipolygonAnalyzer {
             SkipReason[] skipOut = new SkipReason[1];
             FixPlan plan = analyzeSingleRelation(relation, outerComponents.get(0), outerCompInners.get(0),
                 false, false, false, skipOut);
-            if (plan != null) return AnalyzeOutcome.fix(plan);
+            if (plan != null) return fixUnlessStrayInnerLost(plan, strayInner);
             return AnalyzeOutcome.skip(relation,
                 skipOut[0] != null ? skipOut[0] : SkipReason.SINGLE_COMPONENT_NOT_FIXABLE, null);
         }
@@ -690,6 +680,19 @@ public class MultipolygonAnalyzer {
         ops.add(new FixOp(FixOpType.SPLIT_RELATION, results));
         FixPlan plan = new FixPlan(relation, ops, desc);
         plan.validate();
+        return fixUnlessStrayInnerLost(plan, strayInner);
+    }
+
+    /**
+     * Refuses a plan that deletes the relation while one of its inners is in no outer.
+     * Such an inner usually means the inner and outer roles are swapped, and dissolving
+     * would leave it behind as a bare way (issue #29).
+     */
+    private static AnalyzeOutcome fixUnlessStrayInnerLost(FixPlan plan, Way strayInner) {
+        if (strayInner != null && plan.dissolvesRelation()) {
+            return AnalyzeOutcome.skip(plan.getRelation(), SkipReason.INNER_NOT_CONTAINED_IN_OUTER,
+                "way " + strayInner.getUniqueId());
+        }
         return AnalyzeOutcome.fix(plan);
     }
 
@@ -750,13 +753,11 @@ public class MultipolygonAnalyzer {
             innersPerComp.add(new ArrayList<>());
         }
         for (WayChainBuilder.Ring innerRing : innerRings) {
-            WayChainBuilder.Ring containing = findContainingRing(innerRing, outerRings);
-            if (containing != null) {
-                Integer compIdx = ringToCompIndex.get(containing);
-                if (compIdx != null) {
-                    innersPerComp.get(compIdx).add(innerRing);
-                }
+            WayChainBuilder.Ring containing = findContainingRing(innerRing.getNodes(), outerRings);
+            if (containing == null) {
+                return null; // can't tell which part this inner belongs to, so don't split
             }
+            innersPerComp.get(ringToCompIndex.get(containing)).add(innerRing);
         }
 
         // Build sub-ComponentResults for each ring component.
@@ -1158,7 +1159,7 @@ public class MultipolygonAnalyzer {
             ringToInners.put(ring, new ArrayList<>());
         }
         for (WayChainBuilder.Ring innerRing : innerRings) {
-            WayChainBuilder.Ring containing = findContainingRing(innerRing, outerRings);
+            WayChainBuilder.Ring containing = findContainingRing(innerRing.getNodes(), outerRings);
             if (containing == null) {
                 // In non-partial mode, a single unmapped inner is a hard failure
                 if (skipOut != null) skipOut[0] = SkipReason.INNER_NOT_CONTAINED_IN_OUTER;
@@ -1765,21 +1766,24 @@ public class MultipolygonAnalyzer {
         return false;
     }
 
-    private static WayChainBuilder.Ring findContainingRing(WayChainBuilder.Ring inner, List<WayChainBuilder.Ring> outerRings) {
+    /**
+     * Returns the innermost of the given rings that contains the inner, or null if none does.
+     * Outers can be nested (outer > inner > outer > inner), and an inner cuts its hole in the
+     * nearest outer around it, not in every outer around it (issue #26).
+     */
+    static WayChainBuilder.Ring findContainingRing(List<Node> innerNodes,
+            Collection<WayChainBuilder.Ring> outerRings) {
+        WayChainBuilder.Ring innermost = null;
+        double innermostArea = Double.POSITIVE_INFINITY;
         for (WayChainBuilder.Ring ring : outerRings) {
-            Set<Node> ringNodeSet = new HashSet<>(ring.getNodes());
-            // Try each inner node, skipping any that lie on the outer boundary
-            for (Node testNode : inner.getNodes()) {
-                if (ringNodeSet.contains(testNode)) {
-                    continue;
-                }
-                if (nodeInsidePolygon(testNode, ring.getNodes())) {
-                    return ring;
-                }
-                break; // Not inside this ring
+            if (!isInsideRing(innerNodes, ring)) continue;
+            double area = Math.abs(GeometryUtils.computeSignedArea(ring.getNodes()));
+            if (area < innermostArea) {
+                innermost = ring;
+                innermostArea = area;
             }
         }
-        return null;
+        return innermost;
     }
 
     /**
@@ -1857,14 +1861,18 @@ public class MultipolygonAnalyzer {
      * Tests using the first node of A that is not on B's boundary.
      */
     private static boolean isRingInsideRing(WayChainBuilder.Ring a, WayChainBuilder.Ring b) {
-        Set<Node> bNodes = new HashSet<>(b.getNodes());
-        for (Node testNode : a.getNodes()) {
-            if (bNodes.contains(testNode)) {
+        return isInsideRing(a.getNodes(), b);
+    }
+
+    private static boolean isInsideRing(List<Node> nodes, WayChainBuilder.Ring ring) {
+        Set<Node> ringNodes = new HashSet<>(ring.getNodes());
+        for (Node testNode : nodes) {
+            if (ringNodes.contains(testNode)) {
                 continue;
             }
-            return nodeInsidePolygon(testNode, b.getNodes());
+            return nodeInsidePolygon(testNode, ring.getNodes());
         }
-        // All nodes of A are shared with B — treat as not inside
+        // Every node is shared with the ring — treat as not inside
         return false;
     }
 

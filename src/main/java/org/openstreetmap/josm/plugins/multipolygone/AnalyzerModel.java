@@ -74,7 +74,7 @@ enum SkipReason {
     INNER_RING_TOO_LARGE("Inner ring would exceed 2000 nodes",
         "The consolidated inner way would be too large for OSM"),
     INNER_NOT_CONTAINED_IN_OUTER("Inner ring not spatially contained in any outer",
-        "An inner ring lies outside all outer rings \u2014 fix the geometry"),
+        "An inner ring lies outside all outer rings \u2014 check whether inner and outer are swapped"),
     NO_OPERATIONS_APPLICABLE("No simplification operations apply",
         "The relation structure is too complex for automatic simplification"),
     MULTI_COMPONENT_SPLIT_NOT_WORTHWHILE("Multi-component split has no fixable components",
