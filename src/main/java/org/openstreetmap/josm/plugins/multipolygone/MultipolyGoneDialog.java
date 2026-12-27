@@ -5,6 +5,8 @@ import static org.openstreetmap.josm.tools.I18n.tr;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
+import java.awt.GridLayout;
+import java.awt.Insets;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
@@ -26,6 +28,7 @@ import javax.swing.BoxLayout;
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.DefaultListCellRenderer;
 import javax.swing.DefaultListModel;
+import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JList;
@@ -85,6 +88,14 @@ public class MultipolyGoneDialog extends ToggleDialog
     /** Guard: the filter choices are being rebuilt, not picked by the user. */
     private boolean updatingFilterChoices;
 
+    private final Shortcut nextShortcut;
+    private final Shortcut previousShortcut;
+    private final AbstractAction nextAction;
+    private final AbstractAction previousAction;
+    /** Where the user is in the list. Kept when the entry is fixed and disappears. */
+    private int lastIndex = -1;
+    private Relation lastRelation;
+
     private final JTabbedPane tabbedPane;
     private final DefaultMutableTreeNode skippedRoot;
     private final JTree skippedTree;
@@ -130,6 +141,10 @@ public class MultipolyGoneDialog extends ToggleDialog
         list.setCellRenderer(new FixPlanRenderer());
 
         list.addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting() && !list.isSelectionEmpty()) {
+                lastIndex = list.getMaxSelectionIndex();
+                lastRelation = listModel.get(lastIndex).getRelation();
+            }
             if (!e.getValueIsAdjusting() && !updatingSelection) {
                 selectListedRelationsOnMap();
             }
@@ -155,12 +170,31 @@ public class MultipolyGoneDialog extends ToggleDialog
             FilterChoice choice = (FilterChoice) filterCombo.getSelectedItem();
             if (!updatingFilterChoices && choice != null) {
                 planFilter = choice.filter();
+                lastIndex = -1; // start over at the top of the new list
                 showPlans();
             }
         });
 
+        // Single keys that JOSM itself does not use, on all keyboard layouts (issue #32)
+        nextShortcut = Shortcut.registerShortcut("multipolygone:next",
+            tr("Multipoly-Gone: {0}", tr("Next relation in list")), KeyEvent.VK_K, Shortcut.DIRECT);
+        previousShortcut = Shortcut.registerShortcut("multipolygone:previous",
+            tr("Multipoly-Gone: {0}", tr("Previous relation in list")), KeyEvent.VK_K, Shortcut.SHIFT);
+        nextAction = createStepAction("next", tr("Select and zoom to the next relation"), nextShortcut, 1);
+        previousAction = createStepAction("previous", tr("Select and zoom to the previous relation"),
+            previousShortcut, -1);
+
+        JPanel stepButtons = new JPanel(new GridLayout(1, 2));
+        for (AbstractAction action : List.of(previousAction, nextAction)) {
+            JButton button = new JButton(action);
+            button.setMargin(new Insets(0, 4, 0, 4));
+            stepButtons.add(button);
+        }
+        JPanel filterRow = new JPanel(new BorderLayout());
+        filterRow.add(filterCombo, BorderLayout.CENTER);
+        filterRow.add(stepButtons, BorderLayout.EAST);
         JPanel simplifyPanel = new JPanel(new BorderLayout());
-        simplifyPanel.add(filterCombo, BorderLayout.NORTH);
+        simplifyPanel.add(filterRow, BorderLayout.NORTH);
         simplifyPanel.add(new JScrollPane(list), BorderLayout.CENTER);
 
         // --- Skipped tree (Tab 2) ---
@@ -284,6 +318,49 @@ public class MultipolyGoneDialog extends ToggleDialog
     private DataSet getDataSet() {
         OsmDataLayer editLayer = MainApplication.getLayerManager().getEditLayer();
         return editLayer != null ? editLayer.getDataSet() : null;
+    }
+
+    private AbstractAction createStepAction(String icon, String tooltip, Shortcut shortcut, int direction) {
+        AbstractAction action = new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                stepThroughList(direction);
+            }
+        };
+        action.putValue(AbstractAction.SMALL_ICON,
+            new ImageProvider("dialogs", icon).setSize(ImageProvider.ImageSizes.SMALLICON).get());
+        shortcut.setTooltip(action, tooltip);
+        return action;
+    }
+
+    /** Selects the next (1) or previous (-1) relation in the list and zooms to it. */
+    private void stepThroughList(int direction) {
+        boolean lastStillListed = lastIndex >= 0 && lastIndex < listModel.size()
+            && listModel.get(lastIndex).getRelation() == lastRelation;
+        int index = stepIndex(listModel.size(), lastIndex, lastStillListed, direction);
+        if (index < 0) {
+            return;
+        }
+        tabbedPane.setSelectedIndex(TAB_SIMPLIFY);
+        list.setSelectedIndex(index);
+        list.ensureIndexIsVisible(index);
+        selectListedRelationsOnMap();
+        AutoScaleAction.zoomTo(Collections.singleton(listModel.get(index).getRelation()));
+    }
+
+    /**
+     * Returns the list index to go to, or -1 if the list is empty. Wraps around at the ends.
+     * If the last entry is no longer listed, usually because it has just been fixed, the next
+     * one has moved up into its place.
+     */
+    static int stepIndex(int size, int last, boolean lastStillListed, int direction) {
+        if (size == 0) {
+            return -1;
+        }
+        if (last < 0) {
+            return direction > 0 ? 0 : size - 1;
+        }
+        return Math.floorMod(direction > 0 && !lastStillListed ? Math.min(last, size) : last + direction, size);
     }
 
     private void selectListedRelationsOnMap() {
@@ -858,6 +935,8 @@ public class MultipolyGoneDialog extends ToggleDialog
         boolean onUnglueTab = selectedTab == TAB_UNGLUE;
         boolean onSkippedTab = selectedTab == TAB_SKIPPED;
         boolean hasFixableItems = !listModel.isEmpty();
+        nextAction.setEnabled(hasFixableItems);
+        previousAction.setEnabled(hasFixableItems);
 
         // Rename buttons based on active tab
         if (onBreakTab) {
@@ -916,6 +995,8 @@ public class MultipolyGoneDialog extends ToggleDialog
         MainApplication.getLayerManager().addActiveLayerChangeListener(this);
         SelectionEventManager.getInstance().addSelectionListenerForEdt(this);
         UndoRedoHandler.getInstance().addCommandQueuePreciseListener(this);
+        MainApplication.registerActionShortcut(nextAction, nextShortcut);
+        MainApplication.registerActionShortcut(previousAction, previousShortcut);
         refresh();
     }
 
@@ -924,6 +1005,8 @@ public class MultipolyGoneDialog extends ToggleDialog
         MainApplication.getLayerManager().removeActiveLayerChangeListener(this);
         SelectionEventManager.getInstance().removeSelectionListener(this);
         UndoRedoHandler.getInstance().removeCommandQueuePreciseListener(this);
+        MainApplication.unregisterActionShortcut(nextAction, nextShortcut);
+        MainApplication.unregisterActionShortcut(previousAction, previousShortcut);
     }
 
     @Override

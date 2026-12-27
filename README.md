@@ -24,7 +24,7 @@ Install through the standard JOSM plugin preferences:
 4. The **Simplify** tab shows relations that can be simplified, with a description of what will change
 5. Select a relation and click **Gone** to fix it, or **All Gone** to fix everything
 
-Double-click a relation in the list to zoom to it.
+Double-click a relation in the list to zoom to it, or press **K** to select and zoom to the next one (**Shift+K** for the previous one). Both keys also work while the map has the focus, and can be changed in JOSM's keyboard shortcut settings.
 
 The box above the list shows only relations that need certain changes. For example, pick **Only chained or dissolved** and click **All Gone** to fix the straightforward ones, then review the rest one by one. While a filter is on, **All Gone** fixes only what is listed.
 
