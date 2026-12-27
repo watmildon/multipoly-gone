@@ -3,6 +3,7 @@ package org.openstreetmap.josm.plugins.multipolygone;
 import static org.openstreetmap.josm.tools.I18n.tr;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -382,6 +383,8 @@ public class MultipolygonFixer {
             }
         }
 
+        dropUnusedNewWays(allCommands);
+
         // Delete orphaned nodes after ways, so undo restores nodes before ways.
         // Re-check each node: only delete if all its referrer ways are being deleted.
         // The earlier check (during plan building) may have used stale cross-plan state.
@@ -409,6 +412,25 @@ public class MultipolygonFixer {
         }
 
         return allCommands;
+    }
+
+    /**
+     * Drops new ways that would end up without tags and in no relation. A plan makes these
+     * when a later step replaces the way that an earlier step made, for example when a
+     * chained outer is then merged with its inner.
+     */
+    private static void dropUnusedNewWays(List<Command> commands) {
+        Set<OsmPrimitive> members = new HashSet<>();
+        for (Command cmd : commands) {
+            Collection<? extends OsmPrimitive> results = cmd instanceof ChangeCommand change
+                ? List.of(change.getNewOsmPrimitive())
+                : cmd instanceof AddCommand ? cmd.getParticipatingPrimitives() : List.of();
+            for (OsmPrimitive result : results) {
+                if (result instanceof Relation r) members.addAll(r.getMemberPrimitives());
+            }
+        }
+        commands.removeIf(cmd -> cmd instanceof AddCommand && cmd.getParticipatingPrimitives().stream()
+            .allMatch(p -> p instanceof Way && !p.hasKeys() && !members.contains(p)));
     }
 
     private static List<Command> buildCommandsForPlan(FixPlan plan, Set<Way> waysToCleanup,

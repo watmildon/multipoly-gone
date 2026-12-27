@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -82,6 +83,13 @@ class FixVerifierTest {
         return ds.getWays().stream()
             .filter(w -> !w.isDeleted() && w.isClosed() && value.equals(w.get(key)))
             .collect(Collectors.toList());
+    }
+
+    /** New ways without tags that belong to nothing. */
+    private static Set<Way> strayWays(DataSet data) {
+        return data.getWays().stream()
+            .filter(w -> !w.isDeleted() && w.isNew() && !w.hasKeys() && w.getReferrers().isEmpty())
+            .collect(Collectors.toSet());
     }
 
     // ---- What the verifier reports ----
@@ -208,6 +216,20 @@ class FixVerifierTest {
         assertTrue(closedWaysWith("natural", "water").get(0).containsNode(shared));
     }
 
+    /** The outer is chained and then merged with its inner: the chained way is not needed. */
+    @Test
+    void chainedOuterWithTouchingInner_leavesNoStrayWay() {
+        Node sw = node(0, 0);
+        Node ne = node(6, 6);
+        Node p = node(2, 0);
+        Node q = node(4, 0);
+        relation("multipolygon", "natural", "wood", "outer", way(sw, node(0, 6), ne),
+            "outer", way(ne, node(6, 0), q, p, sw), "inner", way(p, q, node(4, 2), node(2, 2), p));
+        fixAll();
+        assertEquals(1, closedWaysWith("natural", "wood").size());
+        assertEquals(Set.of(), strayWays(ds));
+    }
+
     /** One loop of the ring lies inside the other and touches it: a hole, not a second outer. */
     @Test
     void ringWithInteriorLoop_isNotSplitIntoOuters() {
@@ -308,6 +330,7 @@ class FixVerifierTest {
             } catch (RuntimeException e) {
                 throw new AssertionError("Seed " + seed + ": " + e.getMessage(), e);
             }
+            assertEquals(Set.of(), strayWays(map), "Seed " + seed);
             UndoRedoHandler.getInstance().clean();
         }
         assertTrue(fixes > 1000, "Maps should give the fixer plenty to do, got " + fixes);
