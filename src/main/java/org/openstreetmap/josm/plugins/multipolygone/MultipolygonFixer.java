@@ -484,7 +484,8 @@ public class MultipolygonFixer {
         dropUnusedNewWays(allCommands);
 
         // Delete orphaned nodes after ways, so undo restores nodes before ways.
-        // Re-check each node: only delete if all its referrer ways are being deleted.
+        // Re-check each node: only delete if it has no tags of its own, is in no relation,
+        // and all its referrer ways are being deleted.
         // The earlier check (during plan building) may have used stale cross-plan state.
         // Fail-closed: skip if referrer info is incomplete.
         // The ways being added or reshaped are not among the node's referrers yet.
@@ -498,14 +499,10 @@ public class MultipolygonFixer {
             }
         }
         for (Node node : nodesToCleanup) {
-            if (!node.isDeleted() && node.isReferrersDownloaded()) {
-                boolean safeToDelete = node.getReferrers().stream()
-                    .filter(Way.class::isInstance)
-                    .map(Way.class::cast)
-                    .allMatch(waysAlreadyDeleted::contains);
-                if (safeToDelete) {
-                    allCommands.add(new DeleteCommand(node));
-                }
+            if (!node.isDeleted() && node.isReferrersDownloaded()
+                    && !hasSignificantTags(node, unionInsignificantTags)
+                    && waysAlreadyDeleted.containsAll(node.getReferrers())) {
+                allCommands.add(new DeleteCommand(node));
             }
         }
 
@@ -1180,8 +1177,8 @@ public class MultipolygonFixer {
         return false;
     }
 
-    static boolean hasSignificantTags(Way way, Set<String> insignificantTags) {
-        return hasSignificantTags(way.getKeys(), insignificantTags);
+    static boolean hasSignificantTags(OsmPrimitive primitive, Set<String> insignificantTags) {
+        return hasSignificantTags(primitive.getKeys(), insignificantTags);
     }
 
     private static boolean hasSignificantTags(Map<String, String> tags, Set<String> insignificantTags) {

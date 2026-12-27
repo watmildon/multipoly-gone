@@ -40,7 +40,7 @@ import org.openstreetmap.josm.tools.Logging;
  * <p>Three things must hold:
  * <ul>
  *   <li>Nothing that still exists refers to something deleted.</li>
- *   <li>Ways that had tags of their own still have them.</li>
+ *   <li>Ways and nodes that had tags of their own still have them.</li>
  *   <li>For the tags of every fixed relation, the ground covered by those tags is the same as
  *       before. It does not matter whether relations or ways carry the tags. If the ground
  *       was well defined before, it still is, and no more of it is mapped twice.</li>
@@ -60,7 +60,8 @@ class FixVerifier {
     private final List<Command> commands;
     /** Everything the fix can affect: the relations, their member ways, and command targets. */
     private final Set<OsmPrimitive> scope = new LinkedHashSet<>();
-    private final Map<Way, Map<String, String>> wayTagsBefore = new LinkedHashMap<>();
+    /** Tags of the ways and nodes that have some of their own. */
+    private final Map<OsmPrimitive, Map<String, String>> ownTagsBefore = new LinkedHashMap<>();
     /** Tags of the fixed relations, with the ground they covered before the fix. */
     private final Map<Map<String, String>, Coverage> coverageBefore = new LinkedHashMap<>();
     private final Map<Map<String, String>, List<Long>> relationIds = new HashMap<>();
@@ -92,8 +93,8 @@ class FixVerifier {
         Set<String> insignificant = new HashSet<>(MultipolygonFixer.getInsignificantTagsForMultipolygon());
         insignificant.addAll(MultipolygonFixer.getInsignificantTagsForBoundary());
         for (OsmPrimitive p : scope) {
-            if (p instanceof Way w && MultipolygonFixer.hasSignificantTags(w, insignificant)) {
-                wayTagsBefore.put(w, w.getKeys());
+            if (!(p instanceof Relation) && MultipolygonFixer.hasSignificantTags(p, insignificant)) {
+                ownTagsBefore.put(p, p.getKeys());
             }
         }
         for (FixPlan plan : plans) {
@@ -123,9 +124,9 @@ class FixVerifier {
 
         List<String> problems = new ArrayList<>();
         findDanglingReferences(after, problems);
-        wayTagsBefore.forEach((way, tags) -> {
-            if (way.isDeleted() || !way.getKeys().entrySet().containsAll(tags.entrySet())) {
-                problems.add("way " + way.getUniqueId() + " would lose its own tags " + tags);
+        ownTagsBefore.forEach((p, tags) -> {
+            if (p.isDeleted() || !p.getKeys().entrySet().containsAll(tags.entrySet())) {
+                problems.add(p.getType() + " " + p.getUniqueId() + " would lose its own tags " + tags);
             }
         });
         if (!problems.isEmpty()) {

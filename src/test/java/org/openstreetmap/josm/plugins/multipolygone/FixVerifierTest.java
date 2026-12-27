@@ -139,6 +139,15 @@ class FixVerifierTest {
         assertFalse(r.isDeleted(), "The check must be undoable");
     }
 
+    @Test
+    void reports_deletedNodeWithTags() {
+        Node[] sq = square(0, 0, 4);
+        Relation r = relation("multipolygon", "natural", "wood", "outer", way(sq));
+        Node tree = node(1, 1);
+        tree.put("natural", "tree");
+        assertOneProblem("lose its own tags", problemsAfter(r, new DeleteCommand(tree)));
+    }
+
     /** The ground stays the same, but now both the relation and one of its ways are the wood. */
     @Test
     void reports_areaMappedTwice() {
@@ -265,6 +274,64 @@ class FixVerifierTest {
         fixAll(); // throws if the hole is lost
 
         assertEquals(1, closedWaysWith("natural", "wood").size());
+    }
+
+    /** Two holes that share an edge become one, so the node in the middle of the edge is left over. */
+    private void mergeHolesLeavingOver(Node leftOver) {
+        Node a = node(2, 4);
+        Node b = node(4, 4);
+        relation("multipolygon", "natural", "wood", "outer", way(square(0, 0, 10)),
+            "inner", way(a, node(2, 2), node(4, 2), b, leftOver, a),
+            "inner", way(a, leftOver, b, node(4, 6), node(2, 6), a));
+        fixAll();
+        assertEquals(1, ds.getWays().stream().filter(w -> !w.isDeleted() && w.containsNode(a)).count());
+        assertTrue(ds.getWays().stream().noneMatch(w -> !w.isDeleted() && w.containsNode(leftOver)));
+    }
+
+    @Test
+    void leftOverNode_isDeletedIfNothingNeedsIt() {
+        Node plain = node(3, 4);
+        plain.put("created_by", "JOSM");
+        mergeHolesLeavingOver(plain);
+        assertTrue(plain.isDeleted());
+    }
+
+    @Test
+    void leftOverNodeWithTags_stays() {
+        Node gate = node(3, 4);
+        gate.put("barrier", "gate");
+        mergeHolesLeavingOver(gate);
+        assertFalse(gate.isDeleted());
+        assertEquals("gate", gate.get("barrier"));
+    }
+
+    @Test
+    void leftOverNodeInAnotherRelation_stays() {
+        Node stop = node(3, 4);
+        Relation route = new Relation(nextId++, 1);
+        route.put("type", "route");
+        route.addMember(new RelationMember("stop", stop));
+        ds.addPrimitive(route);
+        mergeHolesLeavingOver(stop);
+        assertFalse(stop.isDeleted());
+        assertEquals(stop, route.getMember(0).getMember());
+    }
+
+    /** The other way to be left over: on an edge where a hole touches its outer. */
+    @Test
+    void leftOverNodeWithTagsOnTheOuter_stays() {
+        Node gate = node(3, 0);
+        gate.put("barrier", "gate");
+        Node sw = node(0, 0);
+        Node p = node(2, 0);
+        Node q = node(4, 0);
+        relation("multipolygon", "natural", "wood",
+            "outer", way(sw, node(0, 6), node(6, 6), node(6, 0), q, gate, p, sw),
+            "inner", way(p, gate, q, node(4, 2), node(2, 2), p));
+        fixAll();
+        assertEquals(1, closedWaysWith("natural", "wood").size());
+        assertFalse(closedWaysWith("natural", "wood").get(0).containsNode(gate));
+        assertFalse(gate.isDeleted());
     }
 
     /** The chained outer matches an existing way that is already a different feature. */
