@@ -1726,8 +1726,12 @@ public class MultipolygonAnalyzer {
         }
         List<WayChainBuilder.Ring> rings = new ArrayList<>(closedRingsOpt.get());
 
-        // Iteratively absorb open ways into rings
-        List<Way> remainingOpen = new ArrayList<>(openWays);
+        // Open ways that make up a whole ring are a hole of their own, even if it touches another one
+        WayChainBuilder.PartialRingsResult ownRings = WayChainBuilder.buildRingsPartial(openWays);
+        rings.addAll(ownRings.getRings());
+
+        // Iteratively absorb the other open ways into rings
+        List<Way> remainingOpen = new ArrayList<>(ownRings.getLeftoverWays());
         boolean progress = true;
         while (progress && !remainingOpen.isEmpty()) {
             progress = false;

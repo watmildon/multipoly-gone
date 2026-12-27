@@ -552,6 +552,8 @@ public class MultipolygonFixer {
         Map<Way, Way> memberReplacements = new HashMap<>();
         // Extra members to add (e.g., additional decomposed sub-ring ways for boundaries)
         List<RelationMember> extraMembers = new ArrayList<>();
+        // Duplicate way -> identical way that takes its place in whatever members remain
+        Map<Way, Way> survivors = new HashMap<>();
         boolean relationDeleted = false;
         boolean splitHandled = false;
 
@@ -701,13 +703,13 @@ public class MultipolygonFixer {
                 case SPLIT_RELATION -> {
                     relationDeleted = buildCommandsForSplit(op, relation, ds, tags,
                         insignificantTags, commands, waysToCleanup, waysRetainedByPlans,
-                        nodesToCleanup, taggedWays, sharedWays);
+                        nodesToCleanup, taggedWays, sharedWays, survivors);
                     splitHandled = true;
                 }
 
                 case DEDUPLICATE_WAYS -> {
                     for (DuplicateWayReplacement repl : op.getDuplicateReplacements()) {
-                        memberReplacements.put(repl.getDuplicate(), repl.getSurvivor());
+                        survivors.put(repl.getDuplicate(), repl.getSurvivor());
                         waysToCleanup.add(repl.getDuplicate());
                     }
                 }
@@ -715,11 +717,12 @@ public class MultipolygonFixer {
         }
 
         // If the relation survives (partial ops), apply accumulated member changes
-        if (!relationDeleted && (!membersToRemove.isEmpty() || !memberReplacements.isEmpty() || !extraMembers.isEmpty())) {
+        if (!relationDeleted && !splitHandled && (!membersToRemove.isEmpty() || !memberReplacements.isEmpty()
+                || !extraMembers.isEmpty() || !survivors.isEmpty())) {
             Relation modified = new Relation(relation);
             List<RelationMember> newMembers = new ArrayList<>();
-            Set<Way> alreadyReplaced = new HashSet<>();
-            Set<Way> alreadyAdded = new HashSet<>();
+            Set<RelationMember> alreadyReplaced = new HashSet<>();
+            Set<RelationMember> alreadyAdded = new HashSet<>();
 
             for (RelationMember member : relation.getMembers()) {
                 if (!member.isWay()) {
@@ -731,11 +734,10 @@ public class MultipolygonFixer {
                 // Was this way replaced by a consolidated ring?
                 if (memberReplacements.containsKey(way)) {
                     Way replacement = memberReplacements.get(way);
+                    RelationMember newMember = new RelationMember(member.getRole(), replacement);
                     // Skip if the replacement was itself extracted (e.g., consolidated then extracted)
-                    if (!membersToRemove.contains(replacement)
-                            && !alreadyReplaced.contains(replacement)) {
-                        newMembers.add(new RelationMember(member.getRole(), replacement));
-                        alreadyReplaced.add(replacement);
+                    if (!membersToRemove.contains(replacement) && addOnce(newMember, alreadyReplaced)) {
+                        newMembers.add(newMember);
                     }
                     continue;
                 }
@@ -747,7 +749,7 @@ public class MultipolygonFixer {
 
                 // Deduplicate: skip if this way was already added (handles input relations
                 // with the same way listed as a member multiple times)
-                if (!alreadyAdded.add(way)) {
+                if (!addOnce(member, alreadyAdded)) {
                     continue;
                 }
 
@@ -759,6 +761,7 @@ public class MultipolygonFixer {
                     newMembers.add(extra);
                 }
             }
+            newMembers = replaceDuplicates(newMembers, survivors, sharedWays);
             modified.setMembers(newMembers);
             commands.add(new ChangeCommand(relation, modified));
 
@@ -782,17 +785,53 @@ public class MultipolygonFixer {
     }
 
     /**
+     * Adds a member to the set. A way can be there as an outer and as an inner, but it makes no
+     * difference whether an outer has the role "outer" or none.
+     *
+     * @return false if it was there already
+     */
+    private static boolean addOnce(RelationMember member, Set<RelationMember> added) {
+        return added.add(new RelationMember("inner".equals(member.getRole()) ? "inner" : "outer", member.getMember()));
+    }
+
+    /**
+     * Puts the surviving way in the place of each duplicate. Done last, on the members that remain:
+     * other steps know the relation's ways by the duplicate, and may have used it up already.
+     */
+    private static List<RelationMember> replaceDuplicates(List<RelationMember> members,
+            Map<Way, Way> survivors, SharedWays sharedWays) {
+        List<RelationMember> result = new ArrayList<>();
+        Set<RelationMember> added = new HashSet<>();
+        for (RelationMember member : members) {
+            if (member.isWay()) addOnce(member, added);
+        }
+        for (RelationMember member : members) {
+            Way survivor = member.isWay() ? survivors.get(member.getWay()) : null;
+            if (survivor == null || sharedWays.reshaped.contains(member.getWay())) {
+                result.add(member);
+                continue;
+            }
+            RelationMember replacement = new RelationMember(member.getRole(), survivor);
+            if (addOnce(replacement, added)) {
+                result.add(replacement);
+            }
+        }
+        return result;
+    }
+
+    /**
      * Builds commands for a SPLIT_RELATION operation. Each component is processed
      * independently through the sub-operation pipeline, then non-dissolving components
      * become sub-relations while the largest is kept in the original relation.
      *
+     * @param survivors see {@link #replaceDuplicates}
      * @return true if the relation was deleted (all components dissolved)
      */
     private static boolean buildCommandsForSplit(FixOp op, Relation relation, DataSet ds,
             Map<String, String> tags, Set<String> insignificantTags,
             List<Command> commands, Set<Way> waysToCleanup,
             Set<Way> waysRetainedByPlans, Set<Node> nodesToCleanup,
-            Map<Way, Map<String, String>> taggedWays, SharedWays sharedWays) {
+            Map<Way, Map<String, String>> taggedWays, SharedWays sharedWays, Map<Way, Way> survivors) {
         Set<Way> waysToRemoveFromRelation = new HashSet<>();
         Map<Way, Way> splitReplacements = new HashMap<>();
         List<List<RelationMember>> subRelationMemberLists = new ArrayList<>();
@@ -803,6 +842,7 @@ public class MultipolygonFixer {
             Map<WayChainBuilder.Ring, Way> compRingToWay = new HashMap<>();
             Map<Way, Way> compReplacements = new HashMap<>();
             List<Way> compExtraOuters = new ArrayList<>();
+            Set<Way> compExtracted = new HashSet<>();
 
             for (FixOp subOp : comp.getOperations()) {
                 switch (subOp.getType()) {
@@ -880,6 +920,8 @@ public class MultipolygonFixer {
                             waysToCleanup.addAll(
                                 tagRingWay(ring, compRingToWay, tags, ds, insignificantTags, taggedWays, commands));
                             waysToRemoveFromRelation.addAll(ring.getSourceWays());
+                            Way consolidated = compRingToWay.get(ring);
+                            compExtracted.addAll(consolidated != null ? List.of(consolidated) : ring.getSourceWays());
                         }
                     }
                     case DISSOLVE -> {
@@ -923,8 +965,8 @@ public class MultipolygonFixer {
                 compWaySet.addAll(comp.getOuterWays());
                 compWaySet.addAll(comp.getInnerWays());
                 List<RelationMember> subMembers = new ArrayList<>();
-                Set<Way> alreadyReplacedInComp = new HashSet<>();
-                Set<Way> alreadyAddedInComp = new HashSet<>();
+                Set<RelationMember> alreadyReplacedInComp = new HashSet<>();
+                Set<RelationMember> alreadyAddedInComp = new HashSet<>();
 
                 for (RelationMember member : relation.getMembers()) {
                     if (!member.isWay()) continue;
@@ -933,16 +975,16 @@ public class MultipolygonFixer {
 
                     if (compReplacements.containsKey(way)) {
                         Way replacement = compReplacements.get(way);
-                        if (!alreadyReplacedInComp.contains(replacement)) {
-                            subMembers.add(new RelationMember(member.getRole(), replacement));
-                            alreadyReplacedInComp.add(replacement);
+                        RelationMember newMember = new RelationMember(member.getRole(), replacement);
+                        if (!compExtracted.contains(replacement) && addOnce(newMember, alreadyReplacedInComp)) {
+                            subMembers.add(newMember);
                         }
-                    } else if (alreadyAddedInComp.add(way)) {
+                    } else if (!compExtracted.contains(way) && addOnce(member, alreadyAddedInComp)) {
                         subMembers.add(member);
                     }
                 }
                 for (Way extra : compExtraOuters) {
-                    subMembers.add(new RelationMember("outer", extra));
+                    if (!compExtracted.contains(extra)) subMembers.add(new RelationMember("outer", extra));
                 }
                 if (!subMembers.isEmpty()) {
                     subRelationMemberLists.add(subMembers);
@@ -968,9 +1010,11 @@ public class MultipolygonFixer {
                 if (i == largestIdx) continue;
                 Relation subRel = new Relation();
                 subRel.setKeys(relTags);
-                subRel.setMembers(subRelationMemberLists.get(i));
+                List<RelationMember> subMembers =
+                    replaceDuplicates(subRelationMemberLists.get(i), survivors, sharedWays);
+                subRel.setMembers(subMembers);
                 commands.add(new AddCommand(ds, subRel));
-                for (RelationMember m : subRelationMemberLists.get(i)) {
+                for (RelationMember m : subMembers) {
                     if (m.isWay()) {
                         waysRetainedByPlans.add(m.getWay());
                     }
@@ -997,8 +1041,8 @@ public class MultipolygonFixer {
         // replace consolidated ones
         Relation modified = new Relation(relation);
         List<RelationMember> splitMembers = new ArrayList<>();
-        Set<Way> alreadyReplacedInSplit = new HashSet<>();
-        Set<Way> alreadyAddedInSplit = new HashSet<>();
+        Set<RelationMember> alreadyReplacedInSplit = new HashSet<>();
+        Set<RelationMember> alreadyAddedInSplit = new HashSet<>();
 
         for (RelationMember member : relation.getMembers()) {
             if (!member.isWay()) {
@@ -1013,14 +1057,14 @@ public class MultipolygonFixer {
 
             if (splitReplacements.containsKey(way)) {
                 Way replacement = splitReplacements.get(way);
-                if (!alreadyReplacedInSplit.contains(replacement)) {
-                    splitMembers.add(new RelationMember(member.getRole(), replacement));
-                    alreadyReplacedInSplit.add(replacement);
+                RelationMember newMember = new RelationMember(member.getRole(), replacement);
+                if (addOnce(newMember, alreadyReplacedInSplit)) {
+                    splitMembers.add(newMember);
                 }
                 continue;
             }
 
-            if (!alreadyAddedInSplit.add(way)) {
+            if (!addOnce(member, alreadyAddedInSplit)) {
                 continue;
             }
             splitMembers.add(member);
@@ -1037,6 +1081,7 @@ public class MultipolygonFixer {
             commands.add(new DeleteCommand(relation));
             return true;
         } else {
+            splitMembers = replaceDuplicates(splitMembers, survivors, sharedWays);
             modified.setMembers(splitMembers);
             commands.add(new ChangeCommand(relation, modified));
             for (RelationMember m : splitMembers) {

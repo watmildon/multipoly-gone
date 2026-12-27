@@ -139,6 +139,24 @@ class FixVerifierTest {
         assertFalse(r.isDeleted(), "The check must be undoable");
     }
 
+    /** The ground stays the same, but now both the relation and one of its ways are the wood. */
+    @Test
+    void reports_areaMappedTwice() {
+        Way outer = way(square(0, 0, 4));
+        Relation r = relation("multipolygon", "natural", "wood", "outer", outer);
+        assertOneProblem("mapped twice", problemsAfter(r, new ChangePropertyCommand(outer, "natural", "wood")));
+    }
+
+    /** An outline that no longer closes has no area to compare, which is damage in itself. */
+    @Test
+    void reports_outlineThatFallsApart() {
+        Node[] sq = square(0, 0, 4);
+        Way outer = way(sq);
+        Relation r = relation("multipolygon", "natural", "wood", "outer", outer);
+        assertOneProblem("no longer have a proper outline", problemsAfter(r,
+            new ChangeNodesCommand(outer, List.of(sq[0], sq[1], sq[2], sq[3]))));
+    }
+
     private Node[] square(double lat, double lon, double size) {
         Node a = node(lat, lon);
         return new Node[] {a, node(lat, lon + size), node(lat + size, lon + size), node(lat + size, lon), a};
@@ -176,6 +194,77 @@ class FixVerifierTest {
         fixAll();
         assertEquals(1, closedWaysWith("natural", "wood").size());
         assertEquals(1, closedWaysWith("natural", "water").size());
+    }
+
+    /** An outer that leaves one part of a split relation must not stay a member as well. */
+    @Test
+    void outerExtractedFromPartOfASplit_leavesTheRelation() {
+        Node[] a = square(0, 0, 4);
+        Node corner = a[2];
+        Node b1 = node(4, 8);
+        Node b2 = node(8, 8);
+        Node b3 = node(8, 4);
+        Node[] c = square(0, 20, 4);
+        Way hole = way(square(1, 1, 1));
+        Relation wood = relation("multipolygon", "natural", "wood",
+            "outer", way(a[0], a[1], corner), "outer", way(corner, a[3], a[0]), "inner", hole,
+            "outer", way(corner, b1, b2), "outer", way(b2, b3, corner),
+            "outer", way(c[0], c[1], c[2]), "outer", way(c[2], c[3], c[0]));
+
+        fixAll();
+
+        assertEquals(2, wood.getMembersCount());
+        assertEquals(Set.of(a[0], a[1], a[2], a[3]), Set.copyOf(wood.getMember(0).getWay().getNodes()));
+        assertEquals(hole, wood.getMember(1).getMember());
+        assertEquals(Set.of(Set.of(corner, b1, b2, b3), Set.of(c[0], c[1], c[2], c[3])),
+            closedWaysWith("natural", "wood").stream()
+                .map(w -> Set.copyOf(w.getNodes())).collect(Collectors.toSet()));
+    }
+
+    /** Both roles mean outer, so the ways still become a single member. */
+    @Test
+    void outerWithAndWithoutRole_isOneMember() {
+        Node[] sq = square(0, 0, 4);
+        Way hole = way(square(1, 1, 1));
+        Relation wood = relation("multipolygon", "natural", "wood",
+            "", way(sq[0], sq[1], sq[2]), "outer", way(sq[2], sq[3], sq[0]), "inner", hole);
+        fixAll();
+        assertEquals(2, wood.getMembersCount());
+        assertEquals(hole, wood.getMember(1).getMember());
+    }
+
+    /** One hole made of two ways, next to one that is a closed way: neither may swallow the other. */
+    @Test
+    void chainedHoleNextToClosedHole_bothStay() {
+        Way outer = way(square(0, 0, 10));
+        Node a = node(2, 4);
+        Node b = node(4, 4);
+        Way west = way(a, node(2, 2), node(4, 2), b);
+        Way east = way(a, b, node(4, 6), node(2, 6), a);
+        Relation wood = relation("multipolygon", "natural", "wood",
+            "outer", outer, "inner", west, "inner", way(a, b), "inner", east);
+        fixAll();
+        assertEquals(2, wood.getMembersCount(), "The holes share an edge, so they become one");
+        assertEquals(6, Set.copyOf(wood.getMember(1).getWay().getNodes()).size());
+    }
+
+    /** Holes that fill an outer completely leave nothing of it, before and after. */
+    @Test
+    void holesThatFillTheirOuter_stay() {
+        Node[] sq = square(0, 0, 4);
+        Node south = node(0, 2);
+        Node north = node(4, 2);
+        Node[] c = square(0, 20, 4);
+        relation("multipolygon", "natural", "wood",
+            "outer", way(sq[0], south, sq[1], sq[2]), "outer", way(sq[2], north, sq[3], sq[0]),
+            "inner", way(sq[0], south, north, sq[3], sq[0]),
+            "inner", way(south, sq[1], sq[2], north, south),
+            "outer", way(c[0], c[1], c[2]), "outer", way(c[2], c[3], c[0]));
+        way(sq[0], south, sq[1], sq[2], north, sq[3], sq[0]).put("natural", "water");
+
+        fixAll(); // throws if the hole is lost
+
+        assertEquals(1, closedWaysWith("natural", "wood").size());
     }
 
     /** The chained outer matches an existing way that is already a different feature. */

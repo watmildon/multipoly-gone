@@ -42,7 +42,8 @@ import org.openstreetmap.josm.tools.Logging;
  *   <li>Nothing that still exists refers to something deleted.</li>
  *   <li>Ways that had tags of their own still have them.</li>
  *   <li>For the tags of every fixed relation, the ground covered by those tags is the same as
- *       before. It does not matter whether relations or ways carry the tags.</li>
+ *       before. It does not matter whether relations or ways carry the tags. If the ground
+ *       was well defined before, it still is, and no more of it is mapped twice.</li>
  * </ul>
  */
 class FixVerifier {
@@ -52,13 +53,16 @@ class FixVerifier {
 
     private static final GeometryFactory GF = new GeometryFactory();
 
+    /** @param total the size of all the parts together, which counts ground that is mapped twice twice */
+    private record Coverage(Geometry area, double total) { }
+
     private final DataSet ds;
     private final List<Command> commands;
     /** Everything the fix can affect: the relations, their member ways, and command targets. */
     private final Set<OsmPrimitive> scope = new LinkedHashSet<>();
     private final Map<Way, Map<String, String>> wayTagsBefore = new LinkedHashMap<>();
     /** Tags of the fixed relations, with the ground they covered before the fix. */
-    private final Map<Map<String, String>, Geometry> coverageBefore = new LinkedHashMap<>();
+    private final Map<Map<String, String>, Coverage> coverageBefore = new LinkedHashMap<>();
     private final Map<Map<String, String>, List<Long>> relationIds = new HashMap<>();
 
     /**
@@ -99,7 +103,7 @@ class FixVerifier {
                 .add(plan.getRelation().getUniqueId());
         }
         for (Map<String, String> tags : relationIds.keySet()) {
-            Geometry coverage = coverageOf(tags, scope);
+            Coverage coverage = coverageOf(tags, scope);
             if (coverage != null) {
                 coverageBefore.put(tags, coverage);
             }
@@ -128,15 +132,23 @@ class FixVerifier {
             return problems; // no point measuring broken shapes
         }
 
-        for (Map.Entry<Map<String, String>, Geometry> entry : coverageBefore.entrySet()) {
-            Geometry before = entry.getValue();
-            Geometry now = coverageOf(entry.getKey(), after);
-            if (now == null) continue;
+        for (Map.Entry<Map<String, String>, Coverage> entry : coverageBefore.entrySet()) {
+            Coverage coverageNow = coverageOf(entry.getKey(), after);
+            if (coverageNow == null) {
+                problems.add(String.format("relations with %s would no longer have a proper outline (relations %s)",
+                    entry.getKey(), relationIds.get(entry.getKey())));
+                continue;
+            }
+            Geometry before = entry.getValue().area;
+            Geometry now = coverageNow.area;
             if (!isSameArea(before, now)) {
                 double changed = overlay(before, now, OverlayNG.SYMDIFFERENCE).getArea();
                 problems.add(String.format("the area covered by %s would change by %.1f%% (relations %s)",
                     entry.getKey(), 100 * changed / Math.max(before.getArea(), now.getArea()),
                     relationIds.get(entry.getKey())));
+            } else if (coverageNow.total - entry.getValue().total > tolerance(before, now)) {
+                problems.add(String.format("some of the area covered by %s would be mapped twice (relations %s)",
+                    entry.getKey(), relationIds.get(entry.getKey())));
             }
         }
         return problems;
@@ -172,9 +184,12 @@ class FixVerifier {
     // ---- Coverage ----
 
     private static boolean isSameArea(Geometry a, Geometry b) {
-        double tolerance = Math.max(a.getLength(), b.getLength())
+        return overlay(a, b, OverlayNG.SYMDIFFERENCE).getArea() <= tolerance(a, b);
+    }
+
+    private static double tolerance(Geometry a, Geometry b) {
+        return Math.max(a.getLength(), b.getLength())
             * TOLERANCE_METERS / ProjectionRegistry.getProjection().getMetersPerUnit();
-        return overlay(a, b, OverlayNG.SYMDIFFERENCE).getArea() <= tolerance;
     }
 
     /** Returns true if the closed ways together cover exactly the outer minus the inner. */
@@ -223,7 +238,7 @@ class FixVerifier {
      * Returns the ground covered by everything that has all the given tags, or null if part
      * of it has no well-defined shape (for example rings that do not close).
      */
-    private static Geometry coverageOf(Map<String, String> tags, Collection<OsmPrimitive> primitives) {
+    private static Coverage coverageOf(Map<String, String> tags, Collection<OsmPrimitive> primitives) {
         List<Geometry> parts = new ArrayList<>();
         for (OsmPrimitive p : primitives) {
             if (!p.getKeys().entrySet().containsAll(tags.entrySet())) continue;
@@ -232,15 +247,16 @@ class FixVerifier {
                     parts.add(ringArea(w.getNodes()));
                 }
             } else if (p instanceof Relation r) {
-                Geometry area = relationArea(r);
-                if (area == null) return null;
-                parts.add(area);
+                List<Geometry> areas = relationAreas(r);
+                if (areas == null) return null;
+                parts.addAll(areas);
             }
         }
-        return union(parts);
+        return new Coverage(union(parts), parts.stream().mapToDouble(Geometry::getArea).sum());
     }
 
-    private static Geometry relationArea(Relation relation) {
+    /** The area of each outer ring without its holes, or null if the relation has no well-defined shape. */
+    private static List<Geometry> relationAreas(Relation relation) {
         List<Way> outers = new ArrayList<>();
         List<Way> inners = new ArrayList<>();
         for (RelationMember m : relation.getMembers()) {
@@ -253,11 +269,11 @@ class FixVerifier {
                 inners.add(w);
             }
         }
-        Optional<List<WayChainBuilder.Ring>> outerRings = WayChainBuilder.buildRings(outers);
+        Optional<List<WayChainBuilder.Ring>> outerRings = buildRings(outers);
         if (outerRings.isEmpty()) return null;
         Map<WayChainBuilder.Ring, List<Geometry>> holes = new HashMap<>();
         if (!inners.isEmpty()) {
-            Optional<List<WayChainBuilder.Ring>> innerRings = WayChainBuilder.buildRings(inners);
+            Optional<List<WayChainBuilder.Ring>> innerRings = buildRings(inners);
             if (innerRings.isEmpty()) return null;
             for (WayChainBuilder.Ring inner : innerRings.get()) {
                 WayChainBuilder.Ring outer =
@@ -273,7 +289,21 @@ class FixVerifier {
             List<Geometry> cut = holes.get(outer);
             parts.add(cut == null ? area : overlay(area, union(cut), OverlayNG.DIFFERENCE));
         }
-        return union(parts);
+        return parts;
+    }
+
+    private static Optional<List<WayChainBuilder.Ring>> buildRings(List<Way> ways) {
+        Optional<List<WayChainBuilder.Ring>> rings = WayChainBuilder.buildRings(ways);
+        if (rings.isPresent()) return rings;
+        // Ways that run along a closed one can confuse it, although they form a ring of their own
+        Map<Boolean, List<Way>> byClosed = ways.stream().collect(Collectors.partitioningBy(Way::isClosed));
+        if (byClosed.get(true).isEmpty() || byClosed.get(false).isEmpty()) return rings;
+        return WayChainBuilder.buildRings(byClosed.get(true)).flatMap(closed ->
+            WayChainBuilder.buildRings(byClosed.get(false)).map(chained -> {
+                List<WayChainBuilder.Ring> all = new ArrayList<>(closed);
+                all.addAll(chained);
+                return all;
+            }));
     }
 
     /**
