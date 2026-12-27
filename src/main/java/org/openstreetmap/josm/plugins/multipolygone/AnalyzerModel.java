@@ -68,6 +68,8 @@ enum SkipReason {
         "One outer ring is entirely inside another \u2014 fix the role assignments"),
     BOUNDARY_NO_OPS("Boundary relation with nothing to consolidate",
         "All ways are already closed \u2014 no action needed"),
+    BOUNDARY_SHARES_WAYS("Shares ways with another boundary",
+        "Neighbouring boundaries are meant to share ways \u2014 no action needed"),
     IDENTITY_PROTECTED_NO_OPS("Identity-protected relation with no consolidation ops",
         "Relation has multiple disjoint outers but identity tags prevent splitting"),
     INNER_WAYS_CANT_FORM_RINGS("Inner ways cannot form closed rings",

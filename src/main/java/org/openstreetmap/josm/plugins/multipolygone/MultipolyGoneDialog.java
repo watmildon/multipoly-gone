@@ -885,7 +885,7 @@ public class MultipolyGoneDialog extends ToggleDialog
     public void preferenceChanged(org.openstreetmap.josm.spi.preferences.PreferenceChangeEvent e) {
         super.preferenceChanged(e);
         if (e.getKey().startsWith("multipolygone.")) {
-            if (!listModel.isEmpty()) {
+            if (!listModel.isEmpty() || e.getKey().equals(MultipolyGonePreferences.PREF_IGNORED_TAGS)) {
                 refresh();
             }
             // Re-run Break/Unglue analysis since tag filters may have changed

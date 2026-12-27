@@ -40,6 +40,9 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
 
     public static final String PREF_IDENTITY_TAGS = "multipolygone.identityTags";
 
+    /** Relations with any of these tags are left out of Simplify. Empty by default. */
+    public static final String PREF_IGNORED_TAGS = "multipolygone.ignoredTags";
+
     public static final String PREF_DOWNLOAD_BEFORE_FIX = "multipolygone.downloadBeforeFix";
 
     public static final String PREF_PLAN_ONLY = "multipolygone.planOnly";
@@ -61,6 +64,7 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         + ";railway=7;waterway=stream=3.5;waterway=river=12";
 
     private DefaultTableModel identityTagsTableModel;
+    private DefaultTableModel ignoredTagsTableModel;
     private DefaultTableModel insignificantTagsTableModel;
     private DefaultTableModel centerlineTagsTableModel;
     private DefaultTableModel areaTagsTableModel;
@@ -277,7 +281,11 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         outerGbc.gridy = 0;
         outerPanel.add(identityPanel, outerGbc);
 
-        // === Section 2: Unused Way Cleanup ===
+        // === Section 2: Ignored Relations ===
+        outerGbc.gridy = 1;
+        outerPanel.add(createIgnoredPanel(), outerGbc);
+
+        // === Section 3: Unused Way Cleanup ===
         JPanel cleanupPanel = new JPanel(new GridBagLayout());
         cleanupPanel.setBorder(BorderFactory.createTitledBorder(tr("Unused Way Cleanup")));
         gbc = new GridBagConstraints();
@@ -363,10 +371,10 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         cleanupPanel.add(buttonPanel, gbc);
         gbc.gridwidth = 1;
 
-        outerGbc.gridy = 1;
+        outerGbc.gridy = 2;
         outerPanel.add(cleanupPanel, outerGbc);
 
-        // === Section 3: Data Download ===
+        // === Section 4: Data Download ===
         JPanel downloadPanel = new JPanel(new GridBagLayout());
         downloadPanel.setBorder(BorderFactory.createTitledBorder(tr("Data Download")));
         gbc = new GridBagConstraints();
@@ -396,10 +404,10 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         gbc.gridwidth = 1;
         gbc.weightx = 0;
 
-        outerGbc.gridy = 2;
+        outerGbc.gridy = 3;
         outerPanel.add(downloadPanel, outerGbc);
 
-        // === Section 4: Centerline Offset Widths ===
+        // === Section 5: Centerline Offset Widths ===
         JPanel breakPanel = new JPanel(new GridBagLayout());
         breakPanel.setBorder(BorderFactory.createTitledBorder(tr("Centerline Offset Widths")));
         gbc = new GridBagConstraints();
@@ -492,10 +500,10 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         breakPanel.add(roadWidthsButtonPanel, gbc);
         gbc.gridwidth = 1;
 
-        outerGbc.gridy = 3;
+        outerGbc.gridy = 4;
         outerPanel.add(breakPanel, outerGbc);
 
-        // === Section 5: Unglue ===
+        // === Section 6: Unglue ===
         JPanel ungluePanel = new JPanel(new GridBagLayout());
         ungluePanel.setBorder(BorderFactory.createTitledBorder(tr("Unglue")));
         gbc = new GridBagConstraints();
@@ -619,10 +627,10 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         ungluePanel.add(areaTagsButtonPanel, gbc);
         gbc.gridwidth = 1;
 
-        outerGbc.gridy = 4;
+        outerGbc.gridy = 5;
         outerPanel.add(ungluePanel, outerGbc);
 
-        // === Section 6: Developer ===
+        // === Section 7: Developer ===
         JPanel devPanel = new JPanel(new GridBagLayout());
         devPanel.setBorder(BorderFactory.createTitledBorder(tr("Developer")));
         gbc = new GridBagConstraints();
@@ -644,7 +652,7 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
             Config.getPref().getBoolean(PREF_DEBUG_MODE, false));
         addCheckBox(devPanel, gbc, row++, debugModeCheckBox);
 
-        outerGbc.gridy = 5;
+        outerGbc.gridy = 6;
         outerPanel.add(devPanel, outerGbc);
 
         JPanel wrapper = new JPanel(new BorderLayout());
@@ -657,6 +665,61 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         tabConstraints.weightx = 1.0;
         tabConstraints.weighty = 1.0;
         gui.createPreferenceTab(this).add(outerScrollPane, tabConstraints);
+    }
+
+    private JPanel createIgnoredPanel() {
+        JPanel panel = new JPanel(new GridBagLayout());
+        panel.setBorder(BorderFactory.createTitledBorder(tr("Ignored Relations")));
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(3, 5, 3, 5);
+        gbc.anchor = GridBagConstraints.WEST;
+        gbc.gridx = 0;
+
+        JLabel info = new JLabel(tr("Simplify leaves out relations with any of these tags"));
+        info.setToolTipText(
+            tr("<html>They are not listed, not changed, and not shown on the Skipped tab.<br>"
+               + "Use <b>key=value</b> (e.g. boundary=administrative) for one value,<br>"
+               + "<b>key</b> (e.g. place) for any value, or <b>key:*</b> for all keys that start that way.</html>"));
+        gbc.gridy = 0;
+        panel.add(info, gbc);
+
+        ignoredTagsTableModel = new DefaultTableModel(new String[]{tr("Tag")}, 0);
+        for (String tag : parseTagSet(Config.getPref().get(PREF_IGNORED_TAGS, ""))) {
+            ignoredTagsTableModel.addRow(new Object[]{tag});
+        }
+        JTable table = new JTable(ignoredTagsTableModel);
+        table.setRowHeight(22);
+        // Keep an entry that is still being typed when OK is clicked
+        table.putClientProperty("terminateEditOnFocusLost", Boolean.TRUE);
+        JScrollPane scrollPane = new JScrollPane(table);
+        scrollPane.setPreferredSize(new Dimension(400, 88));
+        gbc.gridy = 1;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.weightx = 1.0;
+        panel.add(scrollPane, gbc);
+        gbc.fill = GridBagConstraints.NONE;
+        gbc.weightx = 0;
+
+        JButton addButton = new JButton(tr("Add"));
+        addButton.addActionListener(e -> {
+            ignoredTagsTableModel.addRow(new Object[]{""});
+            int newRow = ignoredTagsTableModel.getRowCount() - 1;
+            table.editCellAt(newRow, 0);
+            table.getSelectionModel().setSelectionInterval(newRow, newRow);
+        });
+        JButton removeButton = new JButton(tr("Remove"));
+        removeButton.addActionListener(e -> {
+            int[] selected = table.getSelectedRows();
+            for (int i = selected.length - 1; i >= 0; i--) {
+                ignoredTagsTableModel.removeRow(selected[i]);
+            }
+        });
+        JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        buttonPanel.add(addButton);
+        buttonPanel.add(removeButton);
+        gbc.gridy = 2;
+        panel.add(buttonPanel, gbc);
+        return panel;
     }
 
     private static void addCheckBox(JPanel panel, GridBagConstraints gbc, int row, JCheckBox checkBox) {
@@ -683,6 +746,16 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
             identityTags.append(key);
         }
         Config.getPref().put(PREF_IDENTITY_TAGS, identityTags.toString());
+
+        StringBuilder ignoredTags = new StringBuilder();
+        for (int i = 0; i < ignoredTagsTableModel.getRowCount(); i++) {
+            String tag = ((String) ignoredTagsTableModel.getValueAt(i, 0)).trim();
+            if (tag.isEmpty()) continue;
+            if (ignoredTags.length() > 0) ignoredTags.append(';');
+            ignoredTags.append(tag);
+        }
+        Config.getPref().put(PREF_IGNORED_TAGS, ignoredTags.toString());
+
         Config.getPref().putBoolean(PREF_USE_DISCARDABLE_KEYS, useDiscardableKeysCheckBox.isSelected());
 
         // Serialize the insignificant tags table into two preference strings

@@ -35,7 +35,7 @@ Double-click a relation in the list to zoom to it. The **Skipped** tab shows rel
 * **Consolidated abutting inners** consolidate abutting closed ways and joined open inners into single rings
 * **Replace untagged inner ways** imports sometimes add the inner and the geometry for what the inner is as two objects, we consolidate them
 
-Relations with identity tags (`name`, `ref`, `wikidata`, etc.) are protected from being dissolved or split — only consolidation and extraction operations apply. I would love [feedback about tags that constitute "identity"](https://github.com/watmildon/multipoly-gone/issues/8).
+Relations with identity tags (`name`, `ref`, `wikidata`, etc.) are protected from being dissolved or split — only consolidation and extraction operations apply. I would love [feedback about tags that constitute "identity"](https://github.com/watmildon/multipoly-gone/issues/8). Boundaries that share ways with a neighbouring boundary keep those ways as they are.
 
 ## Replacing giant areas with collections of smaller areas
 
@@ -70,6 +70,7 @@ For best results, add `width`/`lanes` etc tagging to centerlines before ungluing
 Settings are in JOSM Preferences > Multipoly-Gone. You can customize:
 
 * Which tags protect a relation's identity (prevent dissolve/split)
+* Which relations to ignore completely, by tag (for example `boundary=administrative` or `place=island`)
 * Which tags are considered insignificant for cleanup purposes (separately for multipolygons and boundaries)
 * Whether to include JOSM's built-in discardable keys (TIGER, etc.)
 * Which tags to break on and offsets

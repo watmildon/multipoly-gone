@@ -71,7 +71,19 @@ public class MultipolygonAnalyzer {
      * real-world feature and should not be dissolved into separate ways.
      */
     static boolean hasIdentityTags(Relation relation) {
-        Set<String> patterns = getIdentityTagPatterns();
+        return hasTagMatching(relation, getIdentityTagPatterns());
+    }
+
+    /** True if the user asked for relations like this one to be left alone (issue #30). */
+    private static boolean isIgnored(Relation relation, Set<String> ignoredPatterns) {
+        return !ignoredPatterns.isEmpty() && hasTagMatching(relation, ignoredPatterns);
+    }
+
+    private static Set<String> getIgnoredTagPatterns() {
+        return getTagPatterns(MultipolyGonePreferences.PREF_IGNORED_TAGS, "");
+    }
+
+    private static boolean hasTagMatching(Relation relation, Set<String> patterns) {
         for (Map.Entry<String, String> entry : relation.getKeys().entrySet()) {
             if (matchesAnyPattern(entry.getKey(), entry.getValue(), patterns)) {
                 return true;
@@ -84,10 +96,12 @@ public class MultipolygonAnalyzer {
      * Returns the set of identity tag patterns from preferences, falling back to defaults.
      */
     static Set<String> getIdentityTagPatterns() {
+        return getTagPatterns(MultipolyGonePreferences.PREF_IDENTITY_TAGS, DEFAULT_IDENTITY_TAGS);
+    }
+
+    private static Set<String> getTagPatterns(String prefKey, String defaultValue) {
         Set<String> patterns = new HashSet<>();
-        String pref = Config.getPref().get(
-            MultipolyGonePreferences.PREF_IDENTITY_TAGS, DEFAULT_IDENTITY_TAGS);
-        for (String tag : pref.split(";")) {
+        for (String tag : Config.getPref().get(prefKey, defaultValue).split(";")) {
             String trimmed = tag.trim();
             if (!trimmed.isEmpty()) {
                 patterns.add(trimmed);
@@ -102,6 +116,7 @@ public class MultipolygonAnalyzer {
      * - "key" — matches any tag with that key
      * - "key:*" — prefix match on the key (e.g. "name:*" matches "name:en")
      * - "key=value" — matches only when both key and value match
+     * - "key=*" — same as "key"
      */
     private static boolean matchesAnyPattern(String key, String value, Set<String> patterns) {
         for (String pattern : patterns) {
@@ -110,7 +125,7 @@ public class MultipolygonAnalyzer {
                 // key=value pattern
                 String patKey = pattern.substring(0, eqIdx);
                 String patVal = pattern.substring(eqIdx + 1);
-                if (patKey.equals(key) && patVal.equals(value)) {
+                if (patKey.equals(key) && (patVal.equals(value) || "*".equals(patVal))) {
                     return true;
                 }
             } else if (pattern.endsWith("*")) {
@@ -158,6 +173,7 @@ public class MultipolygonAnalyzer {
             dedupByRelation.put(dp.getRelation(), dp);
         }
 
+        Set<String> ignoredPatterns = getIgnoredTagPatterns();
         List<Relation> relations = new ArrayList<>(dataSet.getRelations());
         if (rng != null) {
             Collections.shuffle(relations, rng);
@@ -169,6 +185,9 @@ public class MultipolygonAnalyzer {
             }
             String relType = relation.get("type");
             if (!"multipolygon".equals(relType) && !"boundary".equals(relType)) {
+                continue;
+            }
+            if (isIgnored(relation, ignoredPatterns)) {
                 continue;
             }
 
@@ -217,10 +236,12 @@ public class MultipolygonAnalyzer {
         // Collect all closed ways that are members of MP/boundary relations
         // Map: way -> set of relations it belongs to
         Map<Way, Set<Relation>> wayToRelations = new HashMap<>();
+        Set<String> ignoredPatterns = getIgnoredTagPatterns();
         for (Relation relation : dataSet.getRelations()) {
             if (relation.isDeleted() || relation.isIncomplete()) continue;
             String relType = relation.get("type");
             if (!"multipolygon".equals(relType) && !"boundary".equals(relType)) continue;
+            if (isIgnored(relation, ignoredPatterns)) continue;
 
             for (RelationMember member : relation.getMembers()) {
                 if (!member.isWay()) continue;
@@ -482,6 +503,11 @@ public class MultipolygonAnalyzer {
             reason = SkipReason.IDENTITY_PROTECTED_MULTI_COMPONENT;
         } else {
             reason = SkipReason.SINGLE_COMPONENT_NOT_FIXABLE;
+        }
+        if ((reason == SkipReason.BOUNDARY_NO_OPS || reason == SkipReason.NO_OPERATIONS_APPLICABLE)
+                && relation.getMembers().stream().anyMatch(m -> m.isWay() && !m.getWay().isClosed()
+                    && isSharedBoundaryWay(m.getWay(), relation))) {
+            reason = SkipReason.BOUNDARY_SHARES_WAYS;
         }
         return AnalyzeOutcome.skip(relation, reason, null);
     }
@@ -865,6 +891,30 @@ public class MultipolygonAnalyzer {
     }
 
     /**
+     * Removes rings that would have to be chained from ways another boundary also uses.
+     * Neighbouring boundaries share their ways on purpose, and joining those would leave
+     * two ways on top of each other (issue #30).
+     * @return true if any rings were removed (caller should set partialMode)
+     */
+    private static boolean removeSharedBoundaryRings(List<WayChainBuilder.Ring> rings, Relation relation) {
+        return rings.removeIf(ring -> !ring.isAlreadyClosed() && usesSharedBoundaryWay(ring, relation));
+    }
+
+    private static boolean usesSharedBoundaryWay(WayChainBuilder.Ring ring, Relation relation) {
+        return ring.getSourceWays().stream().anyMatch(way -> isSharedBoundaryWay(way, relation));
+    }
+
+    private static boolean isSharedBoundaryWay(Way way, Relation relation) {
+        return isBoundary(relation) && way.getReferrers().stream()
+            .anyMatch(r -> r != relation && !r.isDeleted() && r instanceof Relation && isBoundary((Relation) r));
+    }
+
+    private static boolean isBoundary(Relation relation) {
+        return "boundary".equals(relation.get("type"))
+            || "multipolygon".equals(relation.get("type")) && relation.hasKey("boundary");
+    }
+
+    /**
      * Removes oversized rings (exceeding MAX_WAY_NODES) from the list.
      * @return true if any rings were removed (caller should set partialMode)
      */
@@ -930,7 +980,7 @@ public class MultipolygonAnalyzer {
         }
 
         // Check node limits on rings that need chaining — skip oversized rings
-        if (removeOversizedRings(outerRings)) {
+        if (removeOversizedRings(outerRings) | removeSharedBoundaryRings(outerRings, relation)) {
             partialMode = true;
         }
 
@@ -1009,6 +1059,7 @@ public class MultipolygonAnalyzer {
                         WayChainBuilder.buildRingsPartial(innerWays);
                     innerRings = partialInner.getRings();
                 }
+                removeSharedBoundaryRings(innerRings, relation);
                 if (!innerRings.isEmpty()) {
                     List<WayChainBuilder.Ring> innerNeedsChaining = new ArrayList<>();
                     for (WayChainBuilder.Ring ring : innerRings) {
@@ -1033,7 +1084,7 @@ public class MultipolygonAnalyzer {
                     }
                     // Merge abutting closed inner rings
                     List<ConsolidatedInnerGroup> bndInnerConsolidations =
-                        mergeAdjoiningInnerRings(innerRings);
+                        mergeAdjoiningInnerRings(innerRings, relation);
                     if (!bndInnerConsolidations.isEmpty()) {
                         ops.add(new FixOp(FixOpType.CONSOLIDATE_INNERS, bndInnerConsolidations, 0));
                         int totalSrc = bndInnerConsolidations.stream()
@@ -1086,7 +1137,7 @@ public class MultipolygonAnalyzer {
         }
 
         // Check node limits on inner rings that need chaining — skip oversized
-        if (removeOversizedRings(innerRings)) {
+        if (removeOversizedRings(innerRings) | removeSharedBoundaryRings(innerRings, relation)) {
             partialMode = true;
         }
 
@@ -1127,7 +1178,7 @@ public class MultipolygonAnalyzer {
         }
 
         // Merge abutting closed inner rings that share edges
-        List<ConsolidatedInnerGroup> innerConsolidations = mergeAdjoiningInnerRings(innerRings);
+        List<ConsolidatedInnerGroup> innerConsolidations = mergeAdjoiningInnerRings(innerRings, relation);
         if (!innerConsolidations.isEmpty()) {
             ops.add(new FixOp(FixOpType.CONSOLIDATE_INNERS, innerConsolidations, 0));
             int totalSources = innerConsolidations.stream()
@@ -1222,7 +1273,9 @@ public class MultipolygonAnalyzer {
         }
 
         // Analyze what remains after extraction
-        if (retained.size() == 1 && retainedInners.size() == 1 && !parentProtected) {
+        if (retained.size() == 1 && retainedInners.size() == 1 && !parentProtected
+                && !usesSharedBoundaryWay(retained.get(0), relation)
+                && !usesSharedBoundaryWay(retainedInners.get(0), relation)) {
             TouchingInnerMerger.MergeResult mergeResult = TouchingInnerMerger.tryTouchingInnerMerge(retained.get(0), retainedInners.get(0).getNodes());
             if (mergeResult != null) {
                 for (List<Node> way : mergeResult.mergedWays) {
@@ -1357,7 +1410,7 @@ public class MultipolygonAnalyzer {
      * Returns the list of consolidation groups (empty if no merges happened).
      */
     private static List<ConsolidatedInnerGroup> mergeAdjoiningInnerRings(
-            List<WayChainBuilder.Ring> innerRings) {
+            List<WayChainBuilder.Ring> innerRings, Relation relation) {
         List<ConsolidatedInnerGroup> groups = new ArrayList<>();
         // Map from merged ring to its group (for iterative aggregation)
         Map<WayChainBuilder.Ring, ConsolidatedInnerGroup> ringToGroup = new HashMap<>();
@@ -1369,6 +1422,9 @@ public class MultipolygonAnalyzer {
                 for (int j = i + 1; j < innerRings.size() && !merged; j++) {
                     WayChainBuilder.Ring ringA = innerRings.get(i);
                     WayChainBuilder.Ring ringB = innerRings.get(j);
+                    if (usesSharedBoundaryWay(ringA, relation) || usesSharedBoundaryWay(ringB, relation)) {
+                        continue;
+                    }
                     WayChainBuilder.Ring result = tryMergeAdjoiningRings(ringA, ringB);
                     if (result != null && result.getNodes().size() - 1 <= MAX_WAY_NODES) {
                         // Collect all original source rings (handle iterative merges)
