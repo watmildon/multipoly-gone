@@ -983,6 +983,8 @@ public class MultipolygonAnalyzer {
         if (removeOversizedRings(outerRings) | removeSharedBoundaryRings(outerRings, relation)) {
             partialMode = true;
         }
+        // From here on, partial mode can also be about the inners
+        boolean outersComplete = !partialMode;
 
         // Skip if any outer ring is nested inside another with no inners to justify
         // the nesting. When inners exist, defer the check until inner rings are built
@@ -1190,7 +1192,7 @@ public class MultipolygonAnalyzer {
         // Extract tagged inner rings that share a contiguous edge with any outer ring
         Map<WayChainBuilder.Ring, List<WayChainBuilder.Ring>> reshapedOuters = new LinkedHashMap<>();
         List<WayChainBuilder.Ring> edgeSharingInners = reshapeOutersAround(
-            findEdgeSharingInners(outerRings, innerRings), outerRings, relation, reshapedOuters);
+            findEdgeSharingInners(outerRings, innerRings), outerRings, outersComplete, relation, reshapedOuters);
         if (!edgeSharingInners.isEmpty()) {
             ops.add(FixOp.extractInners(edgeSharingInners, reshapedOuters));
             outerRings.removeAll(reshapedOuters.keySet());
@@ -1826,12 +1828,13 @@ public class MultipolygonAnalyzer {
      * outer is run along the inner's other side, so that it still leaves out the inner's ground
      * (issue #25). An inner cutting right across an outer leaves it in several pieces.
      *
+     * @param outersComplete false if some outer ways are in none of the rings (partial mode)
      * @param reshaped filled with the outers that change, mapped to the rings that replace them
      * @return the inners that can leave; any others have to stay in the relation
      */
     private static List<WayChainBuilder.Ring> reshapeOutersAround(
-            List<WayChainBuilder.Ring> inners, List<WayChainBuilder.Ring> outerRings, Relation relation,
-            Map<WayChainBuilder.Ring, List<WayChainBuilder.Ring>> reshaped) {
+            List<WayChainBuilder.Ring> inners, List<WayChainBuilder.Ring> outerRings, boolean outersComplete,
+            Relation relation, Map<WayChainBuilder.Ring, List<WayChainBuilder.Ring>> reshaped) {
         List<WayChainBuilder.Ring> removable = new ArrayList<>();
         for (WayChainBuilder.Ring inner : inners) {
             WayChainBuilder.Ring outer = null;
@@ -1847,7 +1850,9 @@ public class MultipolygonAnalyzer {
                 }
             }
             if (outer == null) {
-                removable.add(inner); // lies beside the outers and cuts nothing out of them
+                // Lies beside the outers and cuts nothing out of them, unless it is a hole in an
+                // outer that we could not make a ring of (issue #39)
+                if (outersComplete) removable.add(inner);
                 continue;
             }
             // An outer way that is tagged as the feature itself claims the inner's ground too.
