@@ -152,10 +152,9 @@ class ExtractInnersTest {
         Way pond = pond();
         Relation rel = wood("outer", south, "outer", north, "inner", garden(), "inner", pond);
         fixAll();
-        assertEquals(1, members(rel, "outer").size());
-        assertEquals(Set.of(sw, se, ne, nw, q, r, s, p), nodesOf(members(rel, "outer").get(0)));
+        assertEquals(List.of(north), members(rel, "outer"), "The longer way lives on (issue #28)");
+        assertEquals(Set.of(sw, se, ne, nw, q, r, s, p), nodesOf(north));
         assertTrue(south.isDeleted());
-        assertTrue(north.isDeleted());
         assertEquals(3, ds.getWays().stream().filter(w -> !w.isDeleted()).count(), "Outer, garden and pond");
     }
 

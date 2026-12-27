@@ -313,7 +313,8 @@ class FixVerifierTest {
         assertFalse(south.isReferrersDownloaded(), "Test setup: needs a positive ID");
         fixAll();
         assertFalse(south.isDeleted());
-        assertTrue(north.isDeleted(), "Control: known to be unused");
+        assertEquals(List.of(sq[0], sq[1], sq[2]), south.getNodes());
+        assertTrue(north.isClosed(), "Control: known to be unused, so it becomes the whole outline");
     }
 
     // ---- Every test file ----

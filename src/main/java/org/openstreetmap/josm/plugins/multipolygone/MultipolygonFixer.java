@@ -500,6 +500,7 @@ public class MultipolygonFixer {
             }
         }
 
+        HistoryKeeper.reuseDeletedWays(allCommands);
         return allCommands;
     }
 
