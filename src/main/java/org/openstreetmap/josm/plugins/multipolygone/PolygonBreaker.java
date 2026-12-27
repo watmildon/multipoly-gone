@@ -20,6 +20,7 @@ import org.locationtech.jts.geom.GeometryFactory;
 import org.locationtech.jts.geom.LinearRing;
 import org.locationtech.jts.geom.MultiPolygon;
 import org.locationtech.jts.geom.Polygon;
+import org.locationtech.jts.geom.TopologyException;
 import org.locationtech.jts.operation.buffer.BufferOp;
 import org.locationtech.jts.operation.buffer.BufferParameters;
 import org.locationtech.jts.operation.union.CascadedPolygonUnion;
@@ -60,8 +61,25 @@ class PolygonBreaker {
         return findUnclearOutlineTags(selected).isEmpty() ? findPlan(selected, ds) : null;
     }
 
+    /** Returns true if the outline crosses or touches itself, which JTS cannot always deal with. */
+    static boolean isOutlineOdd(OsmPrimitive area) {
+        Way outline = findOutline(area);
+        if (outline == null || !outline.isClosed() || outline.hasIncompleteNodes()) return false;
+        Polygon polygon = wayToJtsPolygon(outline);
+        return polygon != null && !polygon.isValid();
+    }
+
     /** Finds a plan without looking at the tags. */
     private static BreakPlan findPlan(OsmPrimitive selected, DataSet ds) {
+        try {
+            return findPlanOrFail(selected, ds);
+        } catch (TopologyException e) {
+            Logging.info("Multipoly-Gone: no break plan for {0}: {1}", selected.getUniqueId(), e.getMessage());
+            return null;
+        }
+    }
+
+    private static BreakPlan findPlanOrFail(OsmPrimitive selected, DataSet ds) {
         if (findParent(selected) != null) return null;
         if (selected instanceof Way way) {
             if (way.isIncomplete() || way.isDeleted() || way.hasIncompleteNodes()) return null;
