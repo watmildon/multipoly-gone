@@ -165,6 +165,31 @@ class HistoryKeeperTest {
         assertEquals(corners, Set.copyOf(known.getNodes()));
     }
 
+    /**
+     * Two areas drawn with separate ways along the same edge: a way must not turn into the
+     * neighbour, even if it makes up more of the neighbour's outline than the neighbour's own ways.
+     */
+    @Test
+    void neighboursWithSeparateWaysAlongTheirEdge_keepTheirOwnHistory() {
+        Node g = node(10, 10);
+        Node h = node(-6, 10);
+        Way woodEdge = way(a, b, c);
+        Way woodEdge2 = way(c, d, e);
+        Way woodRest = way(e, f, a);
+        Way lakeEdge = way(a, b, c, d, e);
+        Way lakeRest = way(e, g, h, a);
+        wood("outer", woodEdge, "outer", woodEdge2, "outer", woodRest);
+        wood("outer", lakeEdge, "outer", lakeRest).put("natural", "water");
+
+        fixAll();
+
+        assertEquals(Set.of(woodEdge, lakeEdge), ways());
+        assertEquals("wood", woodEdge.get("natural"));
+        assertEquals(corners, Set.copyOf(woodEdge.getNodes()));
+        assertEquals("water", lakeEdge.get("natural"));
+        assertEquals(Set.of(a, b, c, d, e, g, h), Set.copyOf(lakeEdge.getNodes()));
+    }
+
     /** Two relations that share all their ways also share the joined way. */
     @Test
     void outlineSharedByTwoRelations_isReusedOnce() {

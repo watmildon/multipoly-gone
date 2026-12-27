@@ -445,11 +445,20 @@ public class MultipolygonFixer {
             }
         }
 
+        Map<Way, Relation> newWaysMadeFor = new HashMap<>();
         for (FixPlan plan : freshPlans) {
             Set<String> insignificantTags = plan.isBoundary()
                 ? boundaryInsignificantTags : mpInsignificantTags;
-            allCommands.addAll(buildCommandsForPlan(plan, waysToCleanup, waysRetainedByPlans,
-                nodesToCleanup, globalConsolidations, insignificantTags, taggedWays, sharedWays));
+            List<Command> planCommands = buildCommandsForPlan(plan, waysToCleanup, waysRetainedByPlans,
+                nodesToCleanup, globalConsolidations, insignificantTags, taggedWays, sharedWays);
+            for (Command cmd : planCommands) {
+                if (cmd instanceof AddCommand) {
+                    for (OsmPrimitive added : cmd.getParticipatingPrimitives()) {
+                        if (added instanceof Way way) newWaysMadeFor.put(way, plan.getRelation());
+                    }
+                }
+            }
+            allCommands.addAll(planCommands);
         }
 
         // Cleanup pass: delete unused source ways first, then unused nodes.
@@ -500,7 +509,7 @@ public class MultipolygonFixer {
             }
         }
 
-        HistoryKeeper.reuseDeletedWays(allCommands);
+        HistoryKeeper.reuseDeletedWays(allCommands, newWaysMadeFor);
         return allCommands;
     }
 

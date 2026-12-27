@@ -25,7 +25,8 @@ import org.openstreetmap.josm.data.osm.Way;
  * a new one that contains most of it, the existing way is changed into the new one instead.
  *
  * <p>The result is the same as without this step, apart from the IDs. Only ways that the fix has
- * already found safe to delete are reused, so nothing else can depend on them.
+ * already found safe to delete are reused, so nothing else can depend on them. A way only turns
+ * into part of a relation that it already belongs to, so its history stays with its feature.
  */
 final class HistoryKeeper {
 
@@ -34,7 +35,8 @@ final class HistoryKeeper {
 
     private HistoryKeeper() { }
 
-    static void reuseDeletedWays(List<Command> commands) {
+    /** @param madeFor the relation that each new way was made for */
+    static void reuseDeletedWays(List<Command> commands, Map<Way, Relation> madeFor) {
         List<Way> added = new ArrayList<>();
         Set<Way> deleted = new HashSet<>();
         Set<PrimitiveId> changed = new HashSet<>();
@@ -58,7 +60,7 @@ final class HistoryKeeper {
 
         Map<Way, Way> oldByNew = new HashMap<>();
         Set<Way> reused = new HashSet<>();
-        for (Match match : findMatches(deleted, added)) {
+        for (Match match : findMatches(deleted, added, madeFor)) {
             if (!oldByNew.containsKey(match.added) && reused.add(match.old)) {
                 oldByNew.put(match.added, match.old);
             }
@@ -69,7 +71,7 @@ final class HistoryKeeper {
     }
 
     /** Best matches first: the old way that makes up most of the new one, then the oldest. */
-    private static List<Match> findMatches(Set<Way> deleted, List<Way> added) {
+    private static List<Match> findMatches(Set<Way> deleted, List<Way> added, Map<Way, Relation> madeFor) {
         Map<Set<Node>, List<Way>> addedBySegment = new HashMap<>();
         for (Way way : added) {
             segments(way).forEach(s -> addedBySegment.computeIfAbsent(s, k -> new ArrayList<>()).add(way));
@@ -82,7 +84,7 @@ final class HistoryKeeper {
                 addedBySegment.getOrDefault(segment, List.of()).forEach(w -> shared.merge(w, 1, Integer::sum));
             }
             shared.forEach((way, count) -> {
-                if (count * 2 >= segments.size()) {
+                if (count * 2 >= segments.size() && old.getReferrers().contains(madeFor.get(way))) {
                     matches.add(new Match(old, way, count));
                 }
             });
