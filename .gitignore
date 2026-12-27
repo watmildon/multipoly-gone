@@ -19,3 +19,7 @@ bin/
 # OS
 .DS_Store
 Thumbs.db
+
+# LLM tooling (managed separately)
+CLAUDE.md
+.claude/
