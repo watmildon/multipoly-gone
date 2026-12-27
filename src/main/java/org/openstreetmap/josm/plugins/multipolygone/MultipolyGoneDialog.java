@@ -657,7 +657,7 @@ public class MultipolyGoneDialog extends ToggleDialog
                     for (RelationMember m : sr.getRelation().getMembers()) {
                         if (m.isWay()) {
                             Way w = m.getWay();
-                            if (w.isIncomplete()) {
+                            if (w.isIncomplete() || w.hasIncompleteNodes()) {
                                 toDownload.add(w.getPrimitiveId());
                             }
                         }
@@ -1026,7 +1026,9 @@ public class MultipolyGoneDialog extends ToggleDialog
 
         BreakPlan plan = PolygonBreaker.analyze(target, ds);
         if (plan == null) {
-            breakStatusLabel.setText(tr("No matching intersecting ways found"));
+            breakStatusLabel.setText(isMissingNodesNear(target, ds)
+                ? tr("No plan: some ways here are missing nodes, download more data")
+                : tr("No matching intersecting ways found"));
             updateButtonState();
             return;
         }
@@ -1037,6 +1039,14 @@ public class MultipolyGoneDialog extends ToggleDialog
             breakRoadListModel.addElement(corridor);
         }
         updateButtonState();
+    }
+
+    /**
+     * Returns true if any way around the given area refers to nodes that are not
+     * downloaded, which can keep Break and Unglue from offering a plan.
+     */
+    private static boolean isMissingNodesNear(OsmPrimitive area, DataSet ds) {
+        return ds.searchWays(area.getBBox()).stream().anyMatch(Way::hasIncompleteNodes);
     }
 
     private void executeBreak() {
@@ -1251,7 +1261,9 @@ public class MultipolyGoneDialog extends ToggleDialog
 
         UngluePlan plan = PolygonUngluer.analyze(target, ds);
         if (plan == null) {
-            unglueStatusLabel.setText(tr("No glued centerline segments found"));
+            unglueStatusLabel.setText(isMissingNodesNear(target, ds)
+                ? tr("No plan: some ways here are missing nodes, download more data")
+                : tr("No glued centerline segments found"));
             updateButtonState();
             return;
         }

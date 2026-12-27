@@ -342,7 +342,9 @@ public class MultipolygonAnalyzer {
                     "member type=" + member.getType() + " role=" + member.getRole());
             }
             Way way = member.getWay();
-            if (way.isDeleted() || way.isIncomplete() || way.getNodesCount() < 2) {
+            // A way can be complete but refer to nodes that were never downloaded (issue #33)
+            if (way.isDeleted() || way.isIncomplete() || way.hasIncompleteNodes()
+                    || way.getNodesCount() < 2) {
                 return AnalyzeOutcome.skip(relation, SkipReason.DELETED_OR_INCOMPLETE_WAY,
                     "way " + way.getUniqueId());
             }

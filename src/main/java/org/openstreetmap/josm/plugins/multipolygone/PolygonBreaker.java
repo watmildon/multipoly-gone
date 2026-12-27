@@ -43,11 +43,15 @@ class PolygonBreaker {
      * Analyzes whether the given primitive (closed way or multipolygon relation)
      * can be split by intersecting roads.
      *
+     * <p>Also returns null if the polygon, or any road touching it, is missing nodes
+     * (issue #33). A way can be complete and still refer to nodes that were never
+     * downloaded, which leaves gaps we cannot safely cut along.
+     *
      * @return a BreakPlan, or null if no splitting is possible
      */
     static BreakPlan analyze(OsmPrimitive selected, DataSet ds) {
         if (selected instanceof Way way) {
-            if (way.isIncomplete() || way.isDeleted()) return null;
+            if (way.isIncomplete() || way.isDeleted() || way.hasIncompleteNodes()) return null;
             if (!way.isClosed() || way.getNodesCount() < 4) return null;
             return analyzeClosedWay(way, way, ds, null);
         } else if (selected instanceof Relation rel) {
@@ -67,7 +71,8 @@ class PolygonBreaker {
 
         for (RelationMember m : rel.getMembers()) {
             if (!(m.getMember() instanceof Way w)) continue;
-            if (w.isDeleted() || w.isIncomplete() || w.getNodesCount() < 2) return null;
+            if (w.isDeleted() || w.isIncomplete() || w.hasIncompleteNodes()
+                || w.getNodesCount() < 2) return null;
             String role = m.getRole();
             if ("outer".equals(role) || role.isEmpty()) {
                 outerWays.add(w);
@@ -115,6 +120,9 @@ class PolygonBreaker {
 
         List<RoadChain> roadChains = findAndChainRoads(polygonWay, jtsPolygon, ds, excludeWays, tagWidths);
         if (roadChains.isEmpty()) return null;
+        for (RoadChain chain : roadChains) {
+            if (chain.sourceWays.stream().anyMatch(Way::hasIncompleteNodes)) return null;
+        }
 
         // 4. Buffer each road chain and build corridors
         // Compute representative latitude for projection distortion correction
@@ -428,10 +436,14 @@ class PolygonBreaker {
     // Geometry helpers
     // -----------------------------------------------------------------------
 
-    /** Checks if any segment of a way intersects or lies inside the polygon. */
+    /**
+     * Checks if any segment of a way intersects or lies inside the polygon.
+     * Nodes that are not downloaded have no position and are passed over.
+     */
     private static boolean wayIntersectsOrInsidePolygon(Way way, Polygon jtsPolygon) {
         for (int i = 0; i < way.getNodesCount(); i++) {
             EastNorth en = way.getNode(i).getEastNorth();
+            if (en == null) continue;
             Coordinate c = new Coordinate(en.east(), en.north());
             if (jtsPolygon.contains(GF.createPoint(c))) {
                 return true;
@@ -441,6 +453,7 @@ class PolygonBreaker {
         for (int i = 0; i < way.getNodesCount() - 1; i++) {
             EastNorth en1 = way.getNode(i).getEastNorth();
             EastNorth en2 = way.getNode(i + 1).getEastNorth();
+            if (en1 == null || en2 == null) continue;
             org.locationtech.jts.geom.LineString seg = GF.createLineString(new Coordinate[]{
                 new Coordinate(en1.east(), en1.north()),
                 new Coordinate(en2.east(), en2.north())

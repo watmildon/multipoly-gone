@@ -56,7 +56,8 @@ class PolygonUngluer {
     /**
      * Analyzes whether the given primitive has boundary nodes glued to centerline features.
      *
-     * @return an UngluePlan, or null if no glued segments are found
+     * @return an UngluePlan, or null if no glued segments are found, or if the area or
+     *     a centerline it is glued to is missing nodes (issue #33)
      */
     static UngluePlan analyze(OsmPrimitive selected, DataSet ds) {
         if (selected instanceof Way way) {
@@ -99,6 +100,8 @@ class PolygonUngluer {
         List<MultipolyGonePreferences.BreakTagWidth> tagWidths =
             MultipolyGonePreferences.getBreakTagWidths();
 
+        if (areaWay.hasIncompleteNodes()) return null;
+
         // Get boundary nodes (exclude closure duplicate: last == first)
         List<Node> boundaryNodes = areaWay.getNodes();
         int ringSize = boundaryNodes.size() - 1; // closed way repeats first node
@@ -137,6 +140,7 @@ class PolygonUngluer {
             boundaryNodes, ringSize, nodeCenterlines);
 
         if (edgeCenterlines.isEmpty()) return null;
+        if (edgeCenterlines.stream().anyMatch(Way::hasIncompleteNodes)) return null;
 
         List<UngluePlan.CenterlineCorridor> corridors = new ArrayList<>();
         for (Way w : edgeCenterlines) {
