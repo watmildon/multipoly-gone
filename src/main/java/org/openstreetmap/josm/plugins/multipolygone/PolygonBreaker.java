@@ -12,6 +12,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Geometry;
@@ -49,12 +50,18 @@ class PolygonBreaker {
      * (issue #33). A way can be complete and still refer to nodes that were never
      * downloaded, which leaves gaps we cannot safely cut along.
      *
-     * <p>Also returns null if the area belongs to a relation, see {@link #findParent}. If that is
+     * <p>Also returns null if the tags of its outline are unclear, see {@link #findUnclearOutlineTags},
+     * or if the area belongs to a relation, see {@link #findParent}. If that is
      * not known yet there can be a plan, but {@link PolygonBreakFixer} does not carry it out.
      *
      * @return a BreakPlan, or null if no splitting is possible
      */
     static BreakPlan analyze(OsmPrimitive selected, DataSet ds) {
+        return findUnclearOutlineTags(selected).isEmpty() ? findPlan(selected, ds) : null;
+    }
+
+    /** Finds a plan without looking at the tags. */
+    private static BreakPlan findPlan(OsmPrimitive selected, DataSet ds) {
         if (findParent(selected) != null) return null;
         if (selected instanceof Way way) {
             if (way.isIncomplete() || way.isDeleted() || way.hasIncompleteNodes()) return null;
@@ -76,6 +83,96 @@ class PolygonBreaker {
             .filter(r -> r instanceof Relation && !r.isDeleted())
             .map(Relation.class::cast)
             .findFirst().orElse(null);
+    }
+
+    /**
+     * Keys that say what something is, unlike keys that describe it further, such as name or access.
+     * Mostly the primary features on the OSM wiki.
+     */
+    private static final Set<String> FEATURE_KEYS = Set.of(
+        "aerialway", "aeroway", "amenity", "barrier", "boundary", "building", "craft", "emergency",
+        "geological", "golf", "healthcare", "highway", "historic", "landcover", "landuse", "leisure",
+        "man_made", "military", "natural", "office", "place", "playground", "power", "public_transport",
+        "railway", "shop", "telecom", "tourism", "water", "waterway");
+
+    /** Returns the way that is the outline of the area, or null if there is not exactly one. */
+    static Way findOutline(OsmPrimitive area) {
+        if (area instanceof Way way) return way;
+        if (!(area instanceof Relation rel)) return null;
+        List<Way> outerWays = rel.getMembers().stream()
+            .filter(m -> m.isWay() && ("outer".equals(m.getRole()) || m.getRole().isEmpty()))
+            .map(RelationMember::getWay).toList();
+        return outerWays.size() == 1 ? outerWays.get(0) : null;
+    }
+
+    /** Returns the tags of keys that say what something is. */
+    private static Map<String, String> getFeatureTags(OsmPrimitive p) {
+        Map<String, String> tags = new TreeMap<>(p.getKeys());
+        tags.entrySet().removeIf(tag -> !FEATURE_KEYS.contains(tag.getKey()) || "no".equals(tag.getValue()));
+        // water=* says which kind of natural=water it is
+        if (tags.containsKey("natural")) tags.remove("water");
+        return tags;
+    }
+
+    /** Returns the tags that matter, so without type=* and the likes of source=*. */
+    private static Map<String, String> getSignificantTags(OsmPrimitive p, OsmPrimitive area) {
+        Map<String, String> tags = new TreeMap<>(p.getKeys());
+        tags.keySet().removeAll(getInsignificantTags(area));
+        tags.remove("type");
+        return tags;
+    }
+
+    static Set<String> getInsignificantTags(OsmPrimitive area) {
+        return "boundary".equals(area.get("type"))
+            ? MultipolygonFixer.getInsignificantTagsForBoundary()
+            : MultipolygonFixer.getInsignificantTagsForMultipolygon();
+    }
+
+    /**
+     * Returns true if the outline is tagged as the same thing as the relation, or instead of it,
+     * so that all of its tags are about the area.
+     */
+    private static boolean isOutlineTaggedAsArea(Relation rel, Way outline) {
+        Map<String, String> features = getFeatureTags(outline);
+        return !features.isEmpty() && rel.getKeys().entrySet().containsAll(features.entrySet())
+            || getSignificantTags(rel, rel).isEmpty();
+    }
+
+    /**
+     * Finds tags on a closed way, or on the outline of a multipolygon, that a human has to look at
+     * before the area can be broken up (issue #41): if the way is several things at once, we cannot tell
+     * which of them the pieces should be, or which of them its other tags belong to. If an outline is
+     * the same thing as the multipolygon, the two must not contradict each other.
+     */
+    static Map<String, String> findUnclearOutlineTags(OsmPrimitive area) {
+        Way outline = findOutline(area);
+        if (outline == null) return Map.of();
+
+        Map<String, String> features = getFeatureTags(outline);
+        if (!(area instanceof Relation rel)) return features.size() > 1 ? features : Map.of();
+        if (features.size() > 1 && !rel.getKeys().entrySet().containsAll(features.entrySet())) return features;
+        if (!isOutlineTaggedAsArea(rel, outline)) return Map.of();
+        Map<String, String> contradictions = getSignificantTags(outline, area);
+        contradictions.entrySet().removeIf(tag -> !rel.hasKey(tag.getKey()) || rel.hasTag(tag.getKey(), tag.getValue()));
+        return contradictions;
+    }
+
+    /** Returns true if the area could be broken up, if it were not for the tags of its outline. */
+    static boolean isOnlyStoppedByTags(OsmPrimitive area, DataSet ds) {
+        return !findUnclearOutlineTags(area).isEmpty() && findPlan(area, ds) != null;
+    }
+
+    /**
+     * Returns the tags for the pieces: those of the area, without type=*. If the outline of a
+     * multipolygon is tagged as the same thing, the pieces get its other tags as well.
+     */
+    static Map<String, String> getPieceTags(OsmPrimitive area) {
+        Map<String, String> tags = new HashMap<>(area.getKeys());
+        tags.remove("type");
+        if (area instanceof Relation rel && isOutlineTaggedAsArea(rel, findOutline(rel))) {
+            tags.putAll(getSignificantTags(findOutline(rel), area));
+        }
+        return tags;
     }
 
     private static BreakPlan analyzeMultipolygon(Relation rel, DataSet ds) {

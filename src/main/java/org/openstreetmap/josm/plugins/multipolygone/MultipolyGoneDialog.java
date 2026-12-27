@@ -1203,6 +1203,13 @@ public class MultipolyGoneDialog extends ToggleDialog
                 .filter(m -> m.isWay() && "inner".equals(m.getRole())).map(RelationMember::getWay).toList()) == null) {
             return tr("Can''t break, its inner ways do not form closed rings");
         }
+        if (PolygonBreaker.isOnlyStoppedByTags(area, ds)) {
+            String tags = PolygonBreaker.findUnclearOutlineTags(area).entrySet().stream()
+                .map(tag -> tag.getKey() + "=" + tag.getValue()).collect(Collectors.joining(", "));
+            return area instanceof Way
+                ? tr("Sort out its tags first: {0}", tags)
+                : tr("Sort out its outline first: {0}", tags);
+        }
         return tr("No matching intersecting ways found");
     }
 

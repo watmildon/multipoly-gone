@@ -1195,7 +1195,7 @@ public class MultipolygonFixer {
         return hasSignificantTags(primitive.getKeys(), insignificantTags);
     }
 
-    private static boolean hasSignificantTags(Map<String, String> tags, Set<String> insignificantTags) {
+    static boolean hasSignificantTags(Map<String, String> tags, Set<String> insignificantTags) {
         for (String key : tags.keySet()) {
             if (!insignificantTags.contains(key)) {
                 return true;

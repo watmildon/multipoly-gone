@@ -3,6 +3,7 @@ package org.openstreetmap.josm.plugins.multipolygone;
 import static org.openstreetmap.josm.tools.I18n.tr;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -10,6 +11,7 @@ import java.util.Map;
 import java.util.Set;
 
 import org.openstreetmap.josm.command.AddCommand;
+import org.openstreetmap.josm.command.ChangePropertyCommand;
 import org.openstreetmap.josm.command.Command;
 import org.openstreetmap.josm.command.DeleteCommand;
 import org.openstreetmap.josm.command.SequenceCommand;
@@ -79,11 +81,9 @@ class PolygonBreakFixer {
             return commands;
         }
 
-        // Collect the tags from the original polygon
-        // For relations, use the relation's tags (not the outer way's tags)
-        Map<String, String> originalTags = source.getKeys();
-        // Remove type=multipolygon from tags — only added to relations that need it
-        originalTags.remove("type");
+        Set<String> insignificantTags = PolygonBreaker.getInsignificantTags(source);
+        Way outline = PolygonBreaker.findOutline(source);
+        Map<String, String> pieceTags = PolygonBreaker.getPieceTags(source);
 
         // Create a way for each sub-polygon, or a multipolygon if it has holes
         Set<Node> usedNodes = new HashSet<>();
@@ -93,13 +93,13 @@ class PolygonBreakFixer {
             Way outer = addWay(piece, ds, commands);
             usedNodes.addAll(outer.getNodes());
             if (piece.innerWays.isEmpty() && piece.newInnerRings.isEmpty()) {
-                outer.setKeys(originalTags);
+                outer.setKeys(pieceTags);
                 continue;
             }
 
             Relation rel = new Relation();
             rel.put("type", "multipolygon");
-            originalTags.forEach(rel::put);
+            pieceTags.forEach(rel::put);
             rel.addMember(new RelationMember("outer", outer));
             for (Way inner : piece.innerWays) {
                 rel.addMember(new RelationMember("inner", inner));
@@ -112,25 +112,49 @@ class PolygonBreakFixer {
             commands.add(new AddCommand(ds, rel));
         }
 
-        // Delete the original source (way or relation)
-        // For relations, also delete the outer way, unless another relation (possibly) needs it
-        if (source instanceof Relation rel) {
-            // Delete relation first, then the outer way
-            commands.add(new DeleteCommand(rel));
-            for (RelationMember m : rel.getMembers()) {
-                if (m.getMember() instanceof Way way
-                    && ("outer".equals(m.getRole()) || m.getRole().isEmpty())
-                    && !way.isDeleted() && way.isReferrersDownloaded()
-                    && way.getReferrers().stream().noneMatch(r -> r instanceof Relation && r != rel)) {
-                    commands.add(new DeleteCommand(way));
+        // Delete the original relation first, then the ways that were only there for its sake
+        Set<Way> unusedWays = new LinkedHashSet<>();
+        if (source instanceof Relation) {
+            commands.add(new DeleteCommand(source));
+            Map<String, String> ownTags = new HashMap<>(outline.getKeys());
+            ownTags.entrySet().removeAll(pieceTags.entrySet());
+            if (isOnlyUsedBy(source, outline) && !MultipolygonFixer.hasSignificantTags(ownTags, insignificantTags)) {
+                unusedWays.add(outline);
+            } else if (outline.isReferrersDownloaded()) {
+                removeTags(outline, pieceTags, insignificantTags, ds, commands);
+            }
+            for (Way inner : plan.getCutInnerWays()) {
+                if (isOnlyUsedBy(source, inner) && !MultipolygonFixer.hasSignificantTags(inner, insignificantTags)) {
+                    unusedWays.add(inner);
                 }
             }
-            deleteCutInnerWays(plan, usedNodes, commands);
         } else {
-            commands.add(new DeleteCommand(source));
+            unusedWays.add(outline);
         }
+        deleteWithNodes(unusedWays, usedNodes, insignificantTags, commands);
 
         return commands;
+    }
+
+    private static boolean isOnlyUsedBy(OsmPrimitive user, Way way) {
+        return way.isReferrersDownloaded() && way.getReferrers().stream().allMatch(r -> r == user);
+    }
+
+    /**
+     * Removes the tags that the pieces have from an outline that stays: they are about the area, which
+     * would otherwise be mapped twice. That is not certain for area=yes, which can go with any tag.
+     */
+    private static void removeTags(Way outline, Map<String, String> pieceTags, Set<String> insignificantTags,
+                                   DataSet ds, List<Command> commands) {
+        Map<String, String> toRemove = new HashMap<>();
+        outline.getKeys().forEach((key, value) -> {
+            if (value.equals(pieceTags.get(key)) && !"area".equals(key) && !insignificantTags.contains(key)) {
+                toRemove.put(key, null);
+            }
+        });
+        if (!toRemove.isEmpty()) {
+            commands.add(new ChangePropertyCommand(ds, List.of(outline), toRemove));
+        }
     }
 
     private static Way addWay(BreakPlan.ResultRing ring, DataSet ds, List<Command> commands) {
@@ -153,26 +177,19 @@ class PolygonBreakFixer {
     }
 
     /**
-     * Deletes the ways of holes that the new areas now go around, with their nodes, unless
-     * they have tags of their own or something else (possibly) needs them.
+     * Deletes ways, and those of their nodes that have no tags and that nothing else (possibly) needs.
      */
-    private static void deleteCutInnerWays(BreakPlan plan, Set<Node> usedNodes, List<Command> commands) {
-        Set<String> insignificantTags = MultipolygonFixer.getInsignificantTagsForMultipolygon();
-        Set<Way> deleted = new LinkedHashSet<>();
-        for (Way way : plan.getCutInnerWays()) {
-            if (!MultipolygonFixer.hasSignificantTags(way, insignificantTags) && way.isReferrersDownloaded()
-                    && way.getReferrers().stream().allMatch(r -> r == plan.getSource())) {
-                deleted.add(way);
-            }
-        }
-        deleted.forEach(way -> commands.add(new DeleteCommand(way)));
-
+    private static void deleteWithNodes(Set<Way> ways, Set<Node> usedNodes, Set<String> insignificantTags,
+                                        List<Command> commands) {
         Set<Node> nodes = new LinkedHashSet<>();
-        deleted.forEach(way -> nodes.addAll(way.getNodes()));
+        for (Way way : ways) {
+            commands.add(new DeleteCommand(way));
+            nodes.addAll(way.getNodes());
+        }
         nodes.removeAll(usedNodes);
         for (Node node : nodes) {
             if (!MultipolygonFixer.hasSignificantTags(node, insignificantTags) && node.isReferrersDownloaded()
-                    && deleted.containsAll(node.getReferrers())) {
+                    && ways.containsAll(node.getReferrers())) {
                 commands.add(new DeleteCommand(node));
             }
         }
