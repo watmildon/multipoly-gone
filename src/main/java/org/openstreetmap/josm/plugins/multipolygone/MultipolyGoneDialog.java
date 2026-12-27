@@ -1196,9 +1196,14 @@ public class MultipolyGoneDialog extends ToggleDialog
                 ? tr("Select its {0} instead", name)
                 : tr("Can''t break, part of {0}", name);
         }
-        return isMissingNodesNear(area, ds)
-            ? tr("No plan: some ways here are missing nodes, download more data")
-            : tr("No matching intersecting ways found");
+        if (isMissingNodesNear(area, ds)) {
+            return tr("No plan: some ways here are missing nodes, download more data");
+        }
+        if (area instanceof Relation rel && PolygonBreaker.findHoles(rel.getMembers().stream()
+                .filter(m -> m.isWay() && "inner".equals(m.getRole())).map(RelationMember::getWay).toList()) == null) {
+            return tr("Can''t break, its inner ways do not form closed rings");
+        }
+        return tr("No matching intersecting ways found");
     }
 
     /**

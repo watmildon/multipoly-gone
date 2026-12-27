@@ -3,26 +3,23 @@ package org.openstreetmap.josm.plugins.multipolygone;
 import static org.openstreetmap.josm.tools.I18n.tr;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.openstreetmap.josm.command.AddCommand;
 import org.openstreetmap.josm.command.Command;
 import org.openstreetmap.josm.command.DeleteCommand;
 import org.openstreetmap.josm.command.SequenceCommand;
 import org.openstreetmap.josm.data.UndoRedoHandler;
-import org.openstreetmap.josm.data.coor.EastNorth;
-import org.openstreetmap.josm.data.coor.LatLon;
 import org.openstreetmap.josm.data.osm.DataSet;
 import org.openstreetmap.josm.data.osm.Node;
 import org.openstreetmap.josm.data.osm.OsmPrimitive;
 import org.openstreetmap.josm.data.osm.Relation;
 import org.openstreetmap.josm.data.osm.RelationMember;
 import org.openstreetmap.josm.data.osm.Way;
-import org.locationtech.jts.geom.Coordinate;
-import org.locationtech.jts.geom.GeometryFactory;
-import org.locationtech.jts.geom.LinearRing;
-import org.locationtech.jts.geom.Point;
 import org.openstreetmap.josm.data.projection.ProjectionRegistry;
 import org.openstreetmap.josm.tools.Logging;
 
@@ -88,78 +85,31 @@ class PolygonBreakFixer {
         // Remove type=multipolygon from tags — only added to relations that need it
         originalTags.remove("type");
 
-        List<Way> innerWays = plan.getInnerWays();
+        // Create a way for each sub-polygon, or a multipolygon if it has holes
+        Set<Node> usedNodes = new HashSet<>();
+        for (BreakPlan.ResultPolygon piece : plan.getResultPolygons()) {
+            if (piece.coordinates.size() < 4) continue;
 
-        // Create new outer ways for each sub-polygon
-        List<Way> newOuterWays = new ArrayList<>();
-        for (BreakPlan.ResultPolygon resultPoly : plan.getResultPolygons()) {
-            List<EastNorth> subPoly = resultPoly.coordinates;
-            List<Node> reusedNodes = resultPoly.reusedNodes;
-            if (subPoly.size() < 4) continue;
-
-            List<Node> wayNodes = new ArrayList<>();
-            for (int i = 0; i < subPoly.size(); i++) {
-                if (i == subPoly.size() - 1 && !wayNodes.isEmpty()) {
-                    // Closure point: reuse the first node so JOSM sees a closed way
-                    wayNodes.add(wayNodes.get(0));
-                } else if (reusedNodes.get(i) != null) {
-                    // Reuse existing node from original polygon
-                    wayNodes.add(reusedNodes.get(i));
-                } else {
-                    LatLon ll = ProjectionRegistry.getProjection().eastNorth2latlon(subPoly.get(i));
-                    Node node = new Node(ll);
-                    commands.add(new AddCommand(ds, node));
-                    wayNodes.add(node);
-                }
-            }
-
-            Way newWay = new Way();
-            newWay.setNodes(wayNodes);
-            commands.add(new AddCommand(ds, newWay));
-            newOuterWays.add(newWay);
-        }
-
-        if (innerWays.isEmpty()) {
-            // Simple case: no inners, just tag each outer way directly
-            for (Way outer : newOuterWays) {
+            Way outer = addWay(piece, ds, commands);
+            usedNodes.addAll(outer.getNodes());
+            if (piece.innerWays.isEmpty() && piece.newInnerRings.isEmpty()) {
                 outer.setKeys(originalTags);
-            }
-        } else {
-            // Assign each inner to the sub-polygon that contains it.
-            // Temporarily execute pending AddCommands so nodes exist for containment checks.
-            for (Command c : commands) {
-                c.executeCommand();
-            }
-            List<List<Way>> innersPerOuter;
-            try {
-                innersPerOuter = assignInners(newOuterWays, innerWays);
-            } finally {
-                for (int i = commands.size() - 1; i >= 0; i--) {
-                    commands.get(i).undoCommand();
-                }
+                continue;
             }
 
-            for (int oi = 0; oi < newOuterWays.size(); oi++) {
-                Way outer = newOuterWays.get(oi);
-                List<Way> assignedInners = innersPerOuter.get(oi);
-
-                if (assignedInners.isEmpty()) {
-                    // No inners in this piece — simple closed way with tags
-                    outer.setKeys(originalTags);
-                } else {
-                    // Has inners — create a multipolygon relation
-                    Relation rel = new Relation();
-                    rel.put("type", "multipolygon");
-                    for (Map.Entry<String, String> tag : originalTags.entrySet()) {
-                        rel.put(tag.getKey(), tag.getValue());
-                    }
-                    rel.addMember(new RelationMember("outer", outer));
-                    for (Way inner : assignedInners) {
-                        rel.addMember(new RelationMember("inner", inner));
-                    }
-                    commands.add(new AddCommand(ds, rel));
-                }
+            Relation rel = new Relation();
+            rel.put("type", "multipolygon");
+            originalTags.forEach(rel::put);
+            rel.addMember(new RelationMember("outer", outer));
+            for (Way inner : piece.innerWays) {
+                rel.addMember(new RelationMember("inner", inner));
             }
+            for (BreakPlan.ResultRing ring : piece.newInnerRings) {
+                Way inner = addWay(ring, ds, commands);
+                usedNodes.addAll(inner.getNodes());
+                rel.addMember(new RelationMember("inner", inner));
+            }
+            commands.add(new AddCommand(ds, rel));
         }
 
         // Delete the original source (way or relation)
@@ -175,6 +125,7 @@ class PolygonBreakFixer {
                     commands.add(new DeleteCommand(way));
                 }
             }
+            deleteCutInnerWays(plan, usedNodes, commands);
         } else {
             commands.add(new DeleteCommand(source));
         }
@@ -182,59 +133,48 @@ class PolygonBreakFixer {
         return commands;
     }
 
-    /**
-     * Assigns inner ways to the outer sub-polygon that contains them.
-     * Uses JTS {@code getInteriorPoint()} for containment testing, which
-     * is guaranteed to return a point inside even highly concave polygons.
-     * Returns a list parallel to {@code outers}, each entry listing the
-     * inner ways contained by that outer.
-     */
-    private static List<List<Way>> assignInners(List<Way> outers, List<Way> inners) {
-        List<List<Way>> result = new ArrayList<>();
-        for (int i = 0; i < outers.size(); i++) {
-            result.add(new ArrayList<>());
-        }
-
-        for (Way inner : inners) {
-            if (!inner.isClosed() || inner.getNodesCount() < 4) continue;
-
-            EastNorth interiorPt = getInteriorPoint(inner);
-            if (interiorPt == null) continue;
-            Node testNode = new Node(
-                ProjectionRegistry.getProjection().eastNorth2latlon(interiorPt));
-
-            for (int oi = 0; oi < outers.size(); oi++) {
-                Way outer = outers.get(oi);
-                EastNorth testEN = testNode.getEastNorth();
-                org.locationtech.jts.geom.Polygon jtsPoly = GeometryUtils.nodesToJtsPolygon(outer.getNodes());
-                if (testEN != null && jtsPoly.contains(GF.createPoint(new Coordinate(testEN.east(), testEN.north())))) {
-                    result.get(oi).add(inner);
-                    break;
-                }
+    private static Way addWay(BreakPlan.ResultRing ring, DataSet ds, List<Command> commands) {
+        List<Node> wayNodes = new ArrayList<>();
+        // The last point is the first one again: use the same node, so that JOSM sees a closed way
+        for (int i = 0; i < ring.coordinates.size() - 1; i++) {
+            Node node = ring.reusedNodes.get(i);
+            if (node == null) {
+                node = new Node(ProjectionRegistry.getProjection().eastNorth2latlon(ring.coordinates.get(i)));
+                commands.add(new AddCommand(ds, node));
             }
+            wayNodes.add(node);
         }
-        return result;
+        wayNodes.add(wayNodes.get(0));
+
+        Way way = new Way();
+        way.setNodes(wayNodes);
+        commands.add(new AddCommand(ds, way));
+        return way;
     }
 
-    private static final GeometryFactory GF = new GeometryFactory();
-
     /**
-     * Returns a point guaranteed to be inside the polygon using JTS.
-     * Works correctly for concave, U-shaped, and other complex polygons.
+     * Deletes the ways of holes that the new areas now go around, with their nodes, unless
+     * they have tags of their own or something else (possibly) needs them.
      */
-    private static EastNorth getInteriorPoint(Way polygon) {
-        List<Node> nodes = polygon.getNodes();
-        Coordinate[] coords = new Coordinate[nodes.size()];
-        for (int i = 0; i < nodes.size(); i++) {
-            EastNorth en = nodes.get(i).getEastNorth();
-            coords[i] = new Coordinate(en.east(), en.north());
+    private static void deleteCutInnerWays(BreakPlan plan, Set<Node> usedNodes, List<Command> commands) {
+        Set<String> insignificantTags = MultipolygonFixer.getInsignificantTagsForMultipolygon();
+        Set<Way> deleted = new LinkedHashSet<>();
+        for (Way way : plan.getCutInnerWays()) {
+            if (!MultipolygonFixer.hasSignificantTags(way, insignificantTags) && way.isReferrersDownloaded()
+                    && way.getReferrers().stream().allMatch(r -> r == plan.getSource())) {
+                deleted.add(way);
+            }
         }
-        try {
-            LinearRing ring = GF.createLinearRing(coords);
-            Point pt = GF.createPolygon(ring).getInteriorPoint();
-            return new EastNorth(pt.getX(), pt.getY());
-        } catch (Exception e) {
-            return null;
+        deleted.forEach(way -> commands.add(new DeleteCommand(way)));
+
+        Set<Node> nodes = new LinkedHashSet<>();
+        deleted.forEach(way -> nodes.addAll(way.getNodes()));
+        nodes.removeAll(usedNodes);
+        for (Node node : nodes) {
+            if (!MultipolygonFixer.hasSignificantTags(node, insignificantTags) && node.isReferrersDownloaded()
+                    && deleted.containsAll(node.getReferrers())) {
+                commands.add(new DeleteCommand(node));
+            }
         }
     }
 }

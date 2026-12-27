@@ -6,6 +6,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -57,7 +59,7 @@ class PolygonBreaker {
         if (selected instanceof Way way) {
             if (way.isIncomplete() || way.isDeleted() || way.hasIncompleteNodes()) return null;
             if (!way.isClosed() || way.getNodesCount() < 4) return null;
-            return analyzeClosedWay(way, way, ds, null);
+            return analyzeClosedWay(way, way, ds, List.of());
         } else if (selected instanceof Relation rel) {
             return analyzeMultipolygon(rel, ds);
         }
@@ -112,13 +114,17 @@ class PolygonBreaker {
      * @param polygonWay the closed outer way defining the polygon boundary
      * @param source     the original primitive (Way or Relation) for the plan
      * @param ds         the dataset to search for roads
-     * @param innerWays  inner ways (for multipolygons), or null
+     * @param innerWays  inner ways (for multipolygons), can be empty
      */
     private static BreakPlan analyzeClosedWay(Way polygonWay, OsmPrimitive source,
                                                DataSet ds, List<Way> innerWays) {
         // 1. Convert polygon to JTS
         Polygon jtsPolygon = wayToJtsPolygon(polygonWay);
         if (jtsPolygon == null) return null;
+
+        // Without knowing where the holes are, we cannot tell what the pieces should cover
+        List<WayChainBuilder.Ring> holes = findHoles(innerWays);
+        if (holes == null) return null;
 
         // 2. Find and chain crossing roads
         Set<Way> excludeWays = new HashSet<>();
@@ -176,10 +182,17 @@ class PolygonBreaker {
             corridorUnion = CascadedPolygonUnion.union(corridorGeometries);
         }
 
-        // 6. Compute difference: polygon minus corridors
+        // 6. Compute difference: polygon minus corridors, and minus the holes that they cross.
+        // The other holes each end up within one piece, and can stay as they are.
+        Map<WayChainBuilder.Ring, Polygon> crossedHoles;
         Geometry difference;
         try {
-            difference = jtsPolygon.difference(corridorUnion);
+            crossedHoles = findCrossedHoles(holes, corridorUnion);
+            if (crossedHoles == null) return null;
+            List<Geometry> toRemove = new ArrayList<>(corridorGeometries);
+            toRemove.addAll(crossedHoles.values());
+            difference = jtsPolygon.difference(crossedHoles.isEmpty()
+                ? corridorUnion : CascadedPolygonUnion.union(toRemove));
         } catch (Exception e) {
             Logging.warn("Multipoly-Gone: JTS difference failed: " + e.getMessage());
             return null;
@@ -192,21 +205,37 @@ class PolygonBreaker {
         if (resultJtsPolygons.size() < 2) return null; // no actual split
 
         // 8. Convert to BreakPlan with node reuse and arc simplification
-        List<Node> originalNodes = polygonWay.getNodes();
+        List<Node> originalNodes = new ArrayList<>(polygonWay.getNodes());
+        crossedHoles.keySet().forEach(hole -> originalNodes.addAll(hole.getNodes()));
         List<BreakPlan.ResultPolygon> resultPolygons = new ArrayList<>();
+        Set<WayChainBuilder.Ring> cutHoles = new LinkedHashSet<>(crossedHoles.keySet());
 
         for (Polygon resultPoly : resultJtsPolygons) {
-            Coordinate[] coords = resultPoly.getExteriorRing().getCoordinates();
-            List<EastNorth> points = new ArrayList<>();
-            List<Node> reusedNodes = new ArrayList<>();
-
-            for (Coordinate c : coords) {
-                EastNorth en = new EastNorth(c.x, c.y);
-                points.add(en);
-                reusedNodes.add(findMatchingNode(en, originalNodes));
+            // Roads can enclose another piece, for example a loop. Other gaps in a piece are one or
+            // more of the original holes, or a road that ends within the piece, which does not matter.
+            Geometry area = GF.createPolygon(resultPoly.getExteriorRing().getCoordinates());
+            List<BreakPlan.ResultRing> newInnerRings = new ArrayList<>();
+            for (int i = 0; i < resultPoly.getNumInteriorRing(); i++) {
+                Coordinate[] ring = resultPoly.getInteriorRingN(i).getCoordinates();
+                Polygon enclosed = GF.createPolygon(ring);
+                if (resultJtsPolygons.stream().anyMatch(p -> p != resultPoly && enclosed.contains(p))) {
+                    newInnerRings.add(toResultRing(ring, originalNodes));
+                    area = area.difference(enclosed);
+                }
             }
 
-            resultPolygons.add(new BreakPlan.ResultPolygon(points, reusedNodes));
+            List<Way> keptInnerWays = new ArrayList<>();
+            for (WayChainBuilder.Ring hole : holes) {
+                if (hole.getNodes().size() >= 4
+                    && area.contains(GeometryUtils.nodesToJtsPolygon(hole.getNodes()).getInteriorPoint())) {
+                    keptInnerWays.addAll(hole.getSourceWays());
+                    cutHoles.remove(hole);
+                }
+            }
+
+            resultPolygons.add(new BreakPlan.ResultPolygon(
+                toResultRing(resultPoly.getExteriorRing().getCoordinates(), originalNodes),
+                keptInnerWays, newInnerRings));
         }
 
         // 9. Validate
@@ -226,7 +255,58 @@ class PolygonBreaker {
             corridors.size(), resultPolygons.size());
 
         return new BreakPlan(source, corridors, resultPolygons,
-            innerWays != null ? innerWays : Collections.emptyList(), desc);
+            innerWays, cutHoles.stream().flatMap(hole -> hole.getSourceWays().stream()).toList(), desc);
+    }
+
+    /** Returns the closed rings that the inner ways form, or null if they do not. */
+    static List<WayChainBuilder.Ring> findHoles(List<Way> innerWays) {
+        return innerWays.isEmpty() ? List.of() : WayChainBuilder.buildRings(innerWays).orElse(null);
+    }
+
+    /**
+     * Finds the holes that a road corridor crosses, and those next to them: a hole must not
+     * share an edge with the outline, which is going to follow the holes that are crossed.
+     *
+     * @return the holes with their areas, or null if it is not clear what area a hole covers
+     */
+    private static Map<WayChainBuilder.Ring, Polygon> findCrossedHoles(List<WayChainBuilder.Ring> holes,
+                                                                       Geometry corridorUnion) {
+        Map<WayChainBuilder.Ring, Polygon> remaining = new LinkedHashMap<>();
+        for (WayChainBuilder.Ring hole : holes) {
+            if (hole.getNodes().size() < 4) continue;
+            Polygon area = GeometryUtils.nodesToJtsPolygon(hole.getNodes());
+            if (area.isValid()) {
+                remaining.put(hole, area);
+            } else if (corridorUnion.intersects(area.convexHull())) {
+                return null;
+            }
+        }
+
+        Map<WayChainBuilder.Ring, Polygon> crossed = new LinkedHashMap<>();
+        LinkedList<Geometry> toCheck = new LinkedList<>(List.of(corridorUnion));
+        while (!toCheck.isEmpty()) {
+            Geometry removed = toCheck.remove();
+            remaining.entrySet().removeIf(hole -> {
+                // Touching in single points is fine
+                if (!removed.intersects(hole.getValue())
+                    || removed.intersection(hole.getValue()).getDimension() < 1) return false;
+                crossed.put(hole.getKey(), hole.getValue());
+                toCheck.add(hole.getValue());
+                return true;
+            });
+        }
+        return crossed;
+    }
+
+    private static BreakPlan.ResultRing toResultRing(Coordinate[] coords, List<Node> originalNodes) {
+        List<EastNorth> points = new ArrayList<>();
+        List<Node> reusedNodes = new ArrayList<>();
+        for (Coordinate c : coords) {
+            EastNorth en = new EastNorth(c.x, c.y);
+            points.add(en);
+            reusedNodes.add(findMatchingNode(en, originalNodes));
+        }
+        return new BreakPlan.ResultRing(points, reusedNodes);
     }
 
     // -----------------------------------------------------------------------
@@ -746,7 +826,7 @@ class PolygonBreaker {
     }
 
     /**
-     * Finds a node from the original polygon that matches the given coordinate
+     * Finds a node from the original polygon or its holes that matches the given coordinate
      * within a small tolerance, or returns null if no match.
      */
     private static Node findMatchingNode(EastNorth point, List<Node> originalNodes) {
