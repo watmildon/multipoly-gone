@@ -76,6 +76,11 @@ class PolygonBreakFixer {
         OsmPrimitive source = plan.getSource();
         DataSet ds = source.getDataSet();
         if (ds == null) return commands;
+        if (!source.isReferrersDownloaded() || PolygonBreaker.findParent(source) != null) {
+            Logging.info("Multipoly-Gone: not breaking {0} {1}, it belongs to a relation or that is not known",
+                source.getType(), source.getUniqueId());
+            return commands;
+        }
 
         // Collect the tags from the original polygon
         // For relations, use the relation's tags (not the outer way's tags)
@@ -158,14 +163,15 @@ class PolygonBreakFixer {
         }
 
         // Delete the original source (way or relation)
-        // For relations, also delete the outer way if it was a member
+        // For relations, also delete the outer way, unless another relation (possibly) needs it
         if (source instanceof Relation rel) {
             // Delete relation first, then the outer way
             commands.add(new DeleteCommand(rel));
             for (RelationMember m : rel.getMembers()) {
                 if (m.getMember() instanceof Way way
                     && ("outer".equals(m.getRole()) || m.getRole().isEmpty())
-                    && !way.isDeleted()) {
+                    && !way.isDeleted() && way.isReferrersDownloaded()
+                    && way.getReferrers().stream().noneMatch(r -> r instanceof Relation && r != rel)) {
                     commands.add(new DeleteCommand(way));
                 }
             }

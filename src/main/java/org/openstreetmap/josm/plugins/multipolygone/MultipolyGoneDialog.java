@@ -51,6 +51,7 @@ import org.openstreetmap.josm.data.UndoRedoHandler;
 import org.openstreetmap.josm.data.UndoRedoHandler.CommandQueuePreciseListener;
 import org.openstreetmap.josm.data.osm.DataSelectionListener;
 import org.openstreetmap.josm.data.osm.DataSet;
+import org.openstreetmap.josm.data.osm.DefaultNameFormatter;
 import org.openstreetmap.josm.data.osm.OsmPrimitive;
 import org.openstreetmap.josm.data.osm.PrimitiveId;
 import org.openstreetmap.josm.data.osm.Relation;
@@ -1172,9 +1173,7 @@ public class MultipolyGoneDialog extends ToggleDialog
 
         BreakPlan plan = PolygonBreaker.analyze(target, ds);
         if (plan == null) {
-            breakStatusLabel.setText(isMissingNodesNear(target, ds)
-                ? tr("No plan: some ways here are missing nodes, download more data")
-                : tr("No matching intersecting ways found"));
+            breakStatusLabel.setText(whyNoBreakPlan(target, ds));
             updateButtonState();
             return;
         }
@@ -1185,6 +1184,21 @@ public class MultipolyGoneDialog extends ToggleDialog
             breakRoadListModel.addElement(corridor);
         }
         updateButtonState();
+    }
+
+    private static String whyNoBreakPlan(OsmPrimitive area, DataSet ds) {
+        Relation parent = PolygonBreaker.findParent(area);
+        if (parent != null) {
+            String name = parent.getDisplayName(DefaultNameFormatter.getInstance());
+            boolean isOutline = parent.isMultipolygon() && parent.getMembers().stream()
+                .anyMatch(m -> m.getMember() == area && m.isWay() && !"inner".equals(m.getRole()));
+            return isOutline
+                ? tr("Select its {0} instead", name)
+                : tr("Can''t break, part of {0}", name);
+        }
+        return isMissingNodesNear(area, ds)
+            ? tr("No plan: some ways here are missing nodes, download more data")
+            : tr("No matching intersecting ways found");
     }
 
     /**
@@ -1201,10 +1215,11 @@ public class MultipolyGoneDialog extends ToggleDialog
         // Re-analyze to get fresh plan
         DataSet ds = getDataSet();
         if (ds == null) return;
-        BreakPlan freshPlan = PolygonBreaker.analyze(currentBreakPlan.getSource(), ds);
+        OsmPrimitive source = currentBreakPlan.getSource();
+        BreakPlan freshPlan = PolygonBreaker.analyze(source, ds);
         if (freshPlan == null) {
             currentBreakPlan = null;
-            breakStatusLabel.setText(tr("No matching intersecting ways found"));
+            breakStatusLabel.setText(whyNoBreakPlan(source, ds));
             breakRoadListModel.clear();
             updateButtonState();
             return;
@@ -1212,11 +1227,15 @@ public class MultipolyGoneDialog extends ToggleDialog
 
         // Check if primitives being deleted need referrer downloads
         if (shouldDownloadBeforeBreak(freshPlan, () -> {
-            // Re-analyze after download for freshness
-            BreakPlan postDownloadPlan = PolygonBreaker.analyze(
-                currentBreakPlan.getSource(), getDataSet());
+            // Re-analyze after download: it may have shown that the area belongs to a relation
+            BreakPlan postDownloadPlan = PolygonBreaker.analyze(source, ds);
             if (postDownloadPlan != null) {
                 PolygonBreakFixer.execute(postDownloadPlan);
+            } else if (currentBreakPlan != null && currentBreakPlan.getSource() == source) {
+                currentBreakPlan = null;
+                breakStatusLabel.setText(whyNoBreakPlan(source, ds));
+                breakRoadListModel.clear();
+                updateButtonState();
             }
             refresh();
         })) {

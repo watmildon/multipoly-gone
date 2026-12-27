@@ -47,9 +47,13 @@ class PolygonBreaker {
      * (issue #33). A way can be complete and still refer to nodes that were never
      * downloaded, which leaves gaps we cannot safely cut along.
      *
+     * <p>Also returns null if the area belongs to a relation, see {@link #findParent}. If that is
+     * not known yet there can be a plan, but {@link PolygonBreakFixer} does not carry it out.
+     *
      * @return a BreakPlan, or null if no splitting is possible
      */
     static BreakPlan analyze(OsmPrimitive selected, DataSet ds) {
+        if (findParent(selected) != null) return null;
         if (selected instanceof Way way) {
             if (way.isIncomplete() || way.isDeleted() || way.hasIncompleteNodes()) return null;
             if (!way.isClosed() || way.getNodesCount() < 4) return null;
@@ -58,6 +62,18 @@ class PolygonBreaker {
             return analyzeMultipolygon(rel, ds);
         }
         return null;
+    }
+
+    /**
+     * Breaking an area deletes it, so it must not belong to a relation: that would lose a member.
+     *
+     * @return a relation that the area belongs to, as far as is known, or null
+     */
+    static Relation findParent(OsmPrimitive area) {
+        return area.getReferrers().stream()
+            .filter(r -> r instanceof Relation && !r.isDeleted())
+            .map(Relation.class::cast)
+            .findFirst().orElse(null);
     }
 
     private static BreakPlan analyzeMultipolygon(Relation rel, DataSet ds) {
