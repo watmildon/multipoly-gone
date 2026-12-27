@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -424,7 +425,7 @@ public class MultipolygonAnalyzer {
         // Single connected outer group (or identity-protected/boundary):
         // use the single-relation path.
         SkipReason[] singleSkip = new SkipReason[1];
-        ComponentResult singleComp = analyzeComponent(outerWays, innerWays,
+        ComponentResult singleComp = analyzeComponent(relation, outerWays, innerWays,
             identityProtected, isBoundary, parentProtected, singleSkip);
         if (singleComp != null) {
             // Post-consolidation split check: after consolidation closes open ways
@@ -492,7 +493,7 @@ public class MultipolygonAnalyzer {
     private static FixPlan analyzeSingleRelation(Relation relation, List<Way> outerWays,
             List<Way> innerWays, boolean identityProtected, boolean isBoundary,
             boolean parentProtected, SkipReason[] skipOut) {
-        ComponentResult result = analyzeComponent(outerWays, innerWays, identityProtected, isBoundary,
+        ComponentResult result = analyzeComponent(relation, outerWays, innerWays, identityProtected, isBoundary,
             parentProtected, skipOut);
         if (result == null) {
             return null;
@@ -639,7 +640,7 @@ public class MultipolygonAnalyzer {
         for (int c = 0; c < outerComponents.size(); c++) {
             List<Way> compOuters = outerComponents.get(c);
             List<Way> compInners = outerCompInners.get(c);
-            ComponentResult cr = analyzeComponent(compOuters, compInners, false, false, false, null);
+            ComponentResult cr = analyzeComponent(relation, compOuters, compInners, false, false, false, null);
             if (cr == null) {
                 // Component can't be simplified internally, but in a multi-component split
                 // it still needs to become its own sub-relation so the disconnected groups
@@ -708,6 +709,12 @@ public class MultipolygonAnalyzer {
     private static AnalyzeOutcome tryPostConsolidationSplit(
             Relation relation, ComponentResult singleComp, Set<Way> innerWaySet, Random rng) {
         List<WayChainBuilder.Ring> outerRings = singleComp.getRetainedOuterRings();
+
+        // Each part is analyzed again from its source ways, which would lose an extracted inner
+        // and the outer that was reshaped around it. Split on the next pass instead.
+        if (singleComp.getOperations().stream().anyMatch(op -> op.getType() == FixOpType.EXTRACT_INNERS)) {
+            return null;
+        }
 
         // Check if the outer rings form disconnected node groups
         // Build a Union-Find on rings based on shared nodes
@@ -783,7 +790,7 @@ public class MultipolygonAnalyzer {
             }
 
             // Analyze each sub-component independently through the full pipeline
-            ComponentResult cr = analyzeComponent(compOuterWays, compInnerWays,
+            ComponentResult cr = analyzeComponent(relation, compOuterWays, compInnerWays,
                 false, false, false, null);
             if (cr == null) {
                 // Not simplifiable but still needs its own sub-relation
@@ -881,9 +888,14 @@ public class MultipolygonAnalyzer {
      * @param parentProtected true if the relation has a parent relation and must not be deleted
      * @param skipOut if non-null and the component is not fixable, skipOut[0] is set to the reason
      */
-    private static ComponentResult analyzeComponent(List<Way> outerWays, List<Way> innerWays,
+    private static ComponentResult analyzeComponent(Relation relation, List<Way> outers, List<Way> inners,
             boolean identityProtected, boolean boundaryMode, boolean parentProtected,
             SkipReason[] skipOut) {
+        // The steps below move ways out of these lists. The caller still needs its own lists
+        // complete, for example to split the relation when this returns null.
+        List<Way> outerWays = new ArrayList<>(outers);
+        List<Way> innerWays = new ArrayList<>(inners);
+
         // Partial mode: when some steps fail but others succeed, accumulate
         // whatever consolidation ops are possible and keep the relation alive.
         boolean partialMode = false;
@@ -1125,9 +1137,13 @@ public class MultipolygonAnalyzer {
         }
 
         // Extract tagged inner rings that share a contiguous edge with any outer ring
-        List<WayChainBuilder.Ring> edgeSharingInners = findEdgeSharingInners(outerRings, innerRings);
+        Map<WayChainBuilder.Ring, List<WayChainBuilder.Ring>> reshapedOuters = new LinkedHashMap<>();
+        List<WayChainBuilder.Ring> edgeSharingInners = reshapeOutersAround(
+            findEdgeSharingInners(outerRings, innerRings), outerRings, relation, reshapedOuters);
         if (!edgeSharingInners.isEmpty()) {
-            ops.add(new FixOp(FixOpType.EXTRACT_INNERS, edgeSharingInners, null));
+            ops.add(FixOp.extractInners(edgeSharingInners, reshapedOuters));
+            outerRings.removeAll(reshapedOuters.keySet());
+            reshapedOuters.values().forEach(outerRings::addAll);
             innerRings.removeAll(edgeSharingInners);
             for (WayChainBuilder.Ring r : edgeSharingInners) {
                 innerWays.removeAll(r.getSourceWays());
@@ -1746,6 +1762,63 @@ public class MultipolygonAnalyzer {
     }
 
     /**
+     * Works out how the outers must change so that the given inners can leave the relation: each
+     * outer is run along the inner's other side, so that it still leaves out the inner's ground
+     * (issue #25). An inner cutting right across an outer leaves it in several pieces.
+     *
+     * @param reshaped filled with the outers that change, mapped to the rings that replace them
+     * @return the inners that can leave; any others have to stay in the relation
+     */
+    private static List<WayChainBuilder.Ring> reshapeOutersAround(
+            List<WayChainBuilder.Ring> inners, List<WayChainBuilder.Ring> outerRings, Relation relation,
+            Map<WayChainBuilder.Ring, List<WayChainBuilder.Ring>> reshaped) {
+        List<WayChainBuilder.Ring> removable = new ArrayList<>();
+        for (WayChainBuilder.Ring inner : inners) {
+            WayChainBuilder.Ring outer = null;
+            WayChainBuilder.Ring piece = null;
+            for (WayChainBuilder.Ring ring : outerRings) {
+                for (WayChainBuilder.Ring p : reshaped.getOrDefault(ring, List.of(ring))) {
+                    if (FixVerifier.overlap(p.getNodes(), inner.getNodes()) && (piece == null
+                            || Math.abs(GeometryUtils.computeSignedArea(p.getNodes()))
+                                < Math.abs(GeometryUtils.computeSignedArea(piece.getNodes())))) {
+                        outer = ring;
+                        piece = p;
+                    }
+                }
+            }
+            if (outer == null) {
+                removable.add(inner); // lies beside the outers and cuts nothing out of them
+                continue;
+            }
+            // An outer way that is tagged as the feature itself claims the inner's ground too.
+            // Which of the two is right is for the mapper to decide.
+            if (outer.getSourceWays().stream().anyMatch(w -> representsSameFeature(w, relation))) continue;
+
+            List<List<Node>> remaining = TouchingInnerMerger.cutOut(piece.getNodes(), inner.getNodes());
+            if (remaining == null || remaining.isEmpty()
+                    || remaining.stream().anyMatch(way -> way.size() - 1 > MAX_WAY_NODES)) {
+                continue;
+            }
+            List<WayChainBuilder.Ring> pieces = new ArrayList<>(reshaped.getOrDefault(outer, List.of(outer)));
+            pieces.remove(piece);
+            for (List<Node> way : remaining) {
+                pieces.add(new WayChainBuilder.Ring(way, outer.getSourceWays()));
+            }
+            reshaped.put(outer, pieces);
+            removable.add(inner);
+        }
+        return removable;
+    }
+
+    /** Returns true if a closed way has all the tags that the relation gives to its area. */
+    private static boolean representsSameFeature(Way way, Relation relation) {
+        Map<String, String> tags = new HashMap<>(relation.getKeys());
+        tags.remove("type");
+        tags.keySet().removeIf(key -> key.startsWith("_"));
+        return way.isClosed() && way.getKeys().entrySet().containsAll(tags.entrySet());
+    }
+
+    /**
      * Returns true if the inner ring shares a contiguous run of >= 2 consecutive nodes
      * with the outer ring. Handles wrap-around at ring closure.
      */
@@ -1788,7 +1861,10 @@ public class MultipolygonAnalyzer {
         WayChainBuilder.Ring innermost = null;
         double innermostArea = Double.POSITIVE_INFINITY;
         for (WayChainBuilder.Ring ring : outerRings) {
-            if (!isInsideRing(innerNodes, ring)) continue;
+            boolean inside = ring.getNodeSet().containsAll(innerNodes)
+                ? FixVerifier.overlap(ring.getNodes(), innerNodes) // no node of its own to test
+                : isInsideRing(innerNodes, ring);
+            if (!inside) continue;
             double area = Math.abs(GeometryUtils.computeSignedArea(ring.getNodes()));
             if (area < innermostArea) {
                 innermost = ring;

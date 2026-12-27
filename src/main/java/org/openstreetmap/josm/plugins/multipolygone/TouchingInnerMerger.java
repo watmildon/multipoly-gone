@@ -1,6 +1,7 @@
 package org.openstreetmap.josm.plugins.multipolygone;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -45,6 +46,62 @@ class TouchingInnerMerger {
             return null;
         }
         return result;
+    }
+
+    /**
+     * Cuts an inner that shares edges with the outer out of it, using only existing nodes. The
+     * shared edges disappear, and what is left of both rings joins up into the new outline. Keeps
+     * the outer's direction, and its first node where possible.
+     *
+     * @return the closed rings that remain, or null if they would not be simple shapes covering
+     *     exactly the outer minus the inner
+     */
+    static List<List<Node>> cutOut(List<Node> outer, List<Node> inner) {
+        Map<Node, Node> outerNext = nextNodes(outer);
+        // Opposite direction to the outer, so that the edges they share cancel out
+        List<Node> reversed = new ArrayList<>(inner);
+        if (GeometryUtils.computeSignedArea(outer) > 0 == GeometryUtils.computeSignedArea(inner) > 0) {
+            Collections.reverse(reversed);
+        }
+        Map<Node, Node> innerNext = nextNodes(reversed);
+        if (outerNext == null || innerNext == null) return null;
+        for (Node node : List.copyOf(outerNext.keySet())) {
+            Node next = outerNext.get(node);
+            if (innerNext.get(next) == node) {
+                outerNext.remove(node);
+                innerNext.remove(next);
+            }
+        }
+
+        List<List<Node>> result = new ArrayList<>();
+        for (Node start : outer) {
+            if (!outerNext.containsKey(start)) continue;
+            List<Node> path = new ArrayList<>(List.of(start));
+            boolean onOuter = true;
+            Node current = outerNext.remove(start);
+            while (current != start) {
+                path.add(current);
+                // Where the rings touch, change over to the other one: going straight on would
+                // make a ring that crosses or encloses the rest
+                boolean canChange = (onOuter ? innerNext : outerNext).containsKey(current);
+                if (canChange) onOuter = !onOuter;
+                current = (onOuter ? outerNext : innerNext).remove(current);
+                if (current == null) return null;
+            }
+            path.add(start);
+            result.add(path);
+        }
+        boolean allSimple = result.stream().allMatch(FixVerifier::isSimple);
+        return allSimple && FixVerifier.coversOuterMinusInner(result, outer, inner) ? result : null;
+    }
+
+    /** Maps each node of a closed ring to the one after it, or returns null if a node repeats. */
+    private static Map<Node, Node> nextNodes(List<Node> ring) {
+        Map<Node, Node> next = new HashMap<>();
+        for (int i = 0; i + 1 < ring.size(); i++) {
+            if (next.put(ring.get(i), ring.get(i + 1)) != null) return null;
+        }
+        return next;
     }
 
     private static MergeResult merge(WayChainBuilder.Ring outerRing, List<Node> innerNodes) {

@@ -5255,8 +5255,8 @@
     <tag k='type' v='multipolygon' />
     <tag k='natural' v='wetland' />
     <tag k='_test_id' v='124' />
-    <tag k='_test_notes' v='3 open outers (1 ring) + 1 tagged inner sharing edge with outer + 1 normal inner' />
-    <tag k='_test_expected' v='CONSOLIDATE_RINGS + EXTRACT_INNERS: consolidate outers, extract edge-sharing inner' />
+    <tag k='_test_notes' v='3 open outers (1 ring) + 1 tagged self-crossing inner sharing edge with outer + 1 normal inner' />
+    <tag k='_test_expected' v='CONSOLIDATE_RINGS only: consolidate outers, both inners stay (no clean outline around a self-crossing inner)' />
   </relation>
   <!-- Test case 131: No EXTRACT_INNERS — untagged inner sharing edge -->
   <node id='-1510' lat='47.81000' lon='-122.40000' />

@@ -3,6 +3,7 @@ package org.openstreetmap.josm.plugins.multipolygone;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -210,8 +211,11 @@ class ComponentResult {
                         }
                     }
                 }
-                case EXTRACT_INNERS ->
+                case EXTRACT_INNERS -> {
                     FixPlan.validateRingsClosed(op.getRings(), relId, "component EXTRACT_INNERS");
+                    op.getReshapedOuters().values().forEach(rings ->
+                        FixPlan.validateRingsClosed(rings, relId, "component EXTRACT_INNERS outer"));
+                }
                 case TOUCHING_INNER_MERGE -> {
                     if (op.getMergedWays() != null) {
                         for (int i = 0; i < op.getMergedWays().size(); i++) {
@@ -317,6 +321,18 @@ class FixOp {
     private final List<ConsolidatedInnerGroup> consolidatedInnerGroups;
     private final List<Node> newNodes;
     private final List<DuplicateWayReplacement> duplicateReplacements;
+    private Map<WayChainBuilder.Ring, List<WayChainBuilder.Ring>> reshapedOuters = Map.of();
+
+    /**
+     * EXTRACT_INNERS: the inners that leave the relation, and for each outer that has to give up
+     * their ground, the ring or rings that replace it.
+     */
+    static FixOp extractInners(List<WayChainBuilder.Ring> inners,
+            Map<WayChainBuilder.Ring, List<WayChainBuilder.Ring>> reshapedOuters) {
+        FixOp op = new FixOp(FixOpType.EXTRACT_INNERS, inners, null);
+        op.reshapedOuters = reshapedOuters;
+        return op;
+    }
 
     FixOp(FixOpType type, List<WayChainBuilder.Ring> rings, List<List<Node>> mergedWays) {
         this(type, rings, mergedWays, null);
@@ -383,6 +399,11 @@ class FixOp {
 
     public List<WayChainBuilder.Ring> getRings() {
         return rings;
+    }
+
+    /** EXTRACT_INNERS only: outer rings mapped to the rings that replace them. */
+    public Map<WayChainBuilder.Ring, List<WayChainBuilder.Ring>> getReshapedOuters() {
+        return reshapedOuters;
     }
 
     public List<List<Node>> getMergedWays() {
@@ -494,7 +515,11 @@ class FixPlan {
                         }
                     }
                 }
-                case EXTRACT_INNERS -> validateRingsClosed(op.getRings(), relId, "EXTRACT_INNERS");
+                case EXTRACT_INNERS -> {
+                    validateRingsClosed(op.getRings(), relId, "EXTRACT_INNERS");
+                    op.getReshapedOuters().values().forEach(rings ->
+                        validateRingsClosed(rings, relId, "EXTRACT_INNERS outer"));
+                }
                 case TOUCHING_INNER_MERGE -> {
                     if (op.getMergedWays() != null) {
                         for (int i = 0; i < op.getMergedWays().size(); i++) {
@@ -634,6 +659,10 @@ class FixPlan {
             case EXTRACT_INNERS, EXTRACT_OUTERS, DISSOLVE -> {
                 if (op.getRings() != null) {
                     sb.append(" rings=").append(fingerprintRings(op.getRings()));
+                }
+                if (!op.getReshapedOuters().isEmpty()) {
+                    sb.append(" outers=").append(fingerprintRings(op.getReshapedOuters().values()
+                        .stream().flatMap(List::stream).toList()));
                 }
             }
             case TOUCHING_INNER_MERGE -> {

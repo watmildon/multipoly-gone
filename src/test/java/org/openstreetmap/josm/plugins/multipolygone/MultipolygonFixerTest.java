@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.openstreetmap.josm.data.UndoRedoHandler;
 import org.openstreetmap.josm.data.osm.DataSet;
+import org.openstreetmap.josm.data.osm.Node;
 import org.openstreetmap.josm.data.osm.Relation;
 import org.openstreetmap.josm.data.osm.RelationMember;
 import org.openstreetmap.josm.data.osm.Way;
@@ -1313,45 +1314,38 @@ class MultipolygonFixerTest {
         assertNull(plan, "Test case 123 should not be fixable (endpoints on different rings)");
     }
 
-    // --- Test case 124 (from testdata-proposed.osm): EXTRACT_INNERS (edge-sharing tagged inner) ---
+    // --- Test case 124 (from testdata-proposed.osm): edge-sharing tagged inner that crosses itself ---
 
+    /** The outer cannot be redrawn around a bowtie, so only the outers are joined (issue #25). */
     @Test
-    void testCase124_extractEdgeSharingInner() {
+    void testCase124_selfCrossingEdgeSharingInnerStays() {
         DataSet ds = JosmTestSetup.loadDataSet("testdata-proposed.osm");
         List<FixPlan> plans = MultipolygonAnalyzer.findFixableRelations(ds);
         FixPlan plan = findPlanByTestId(plans, "124");
         assertNotNull(plan, "Test case 124 should be fixable");
-
-        // Should have EXTRACT_INNERS op
-        boolean hasExtractInners = plan.getOperations().stream()
-            .anyMatch(op -> op.getType() == FixOpType.EXTRACT_INNERS);
-        assertTrue(hasExtractInners, "Should have EXTRACT_INNERS operation");
+        assertEquals(List.of(FixOpType.CONSOLIDATE_RINGS),
+            plan.getOperations().stream().map(FixOp::getType).toList());
 
         Relation relation = plan.getRelation();
+        List<Way> innersBefore = relation.getMembers().stream()
+            .filter(m -> "inner".equals(m.getRole())).map(RelationMember::getWay).toList();
+        Way island = innersBefore.stream()
+            .filter(w -> "island".equals(w.get("place"))).findFirst().orElseThrow();
+        List<Node> islandNodes = island.getNodes();
+
         MultipolygonFixer.fixRelations(List.of(plan));
 
-        // Relation should survive (not deleted)
         assertFalse(relation.isDeleted(), "Relation should survive");
-
-        // Should have 1 outer + 1 inner member after fix
-        long outerCount = relation.getMembers().stream()
-            .filter(m -> "outer".equals(m.getRole()) || "".equals(m.getRole())).count();
-        long innerCount = relation.getMembers().stream()
-            .filter(m -> "inner".equals(m.getRole())).count();
-        assertEquals(1, outerCount, "Should have 1 outer member");
-        assertEquals(1, innerCount, "Should have 1 inner member");
-
-        // The extracted inner way should NOT be deleted and should keep its tag
-        List<Way> islandWays = ds.getWays().stream()
-            .filter(w -> !w.isDeleted() && "island".equals(w.get("place")))
-            .toList();
-        assertEquals(1, islandWays.size(), "Extracted inner should survive with place=island");
-        assertTrue(islandWays.get(0).isClosed(), "Extracted inner should be closed");
-
-        // The extracted inner should NOT be in the relation
-        boolean innerInRelation = relation.getMembers().stream()
-            .anyMatch(m -> m.isWay() && m.getWay().equals(islandWays.get(0)));
-        assertFalse(innerInRelation, "Extracted inner should not be in the relation");
+        List<Way> outers = relation.getMembers().stream()
+            .filter(m -> !"inner".equals(m.getRole())).map(RelationMember::getWay).toList();
+        assertEquals(1, outers.size(), "Should have 1 outer member");
+        assertTrue(outers.get(0).isClosed(), "Outers should be joined into a ring");
+        assertEquals(8, outers.get(0).getNodesCount() - 1, "Outer keeps its shape");
+        assertEquals(innersBefore, relation.getMembers().stream()
+            .filter(m -> "inner".equals(m.getRole())).map(RelationMember::getWay).toList(),
+            "Both inners should stay");
+        assertEquals("island", island.get("place"));
+        assertEquals(islandNodes, island.getNodes(), "The bowtie should keep its shape");
     }
 
     // --- Test case 125 (from testdata-proposed.osm): untagged edge-sharing inner NOT extracted ---

@@ -68,13 +68,9 @@ class FixVerifier {
     FixVerifier(DataSet ds, List<FixPlan> plans, List<Command> commands) {
         this.ds = ds;
         this.commands = commands;
-        // EXTRACT_INNERS takes an inner out of the relation and fills in its hole. That is a
-        // known problem (issue #25) with its own expected results, so allow for it here.
-        Set<Way> extractedInners = new HashSet<>();
         for (FixPlan plan : plans) {
             scope.add(plan.getRelation());
             scope.addAll(plan.getMemberWays());
-            collectExtractedInners(plan.getOperations(), extractedInners);
         }
         for (Command cmd : commands) {
             for (OsmPrimitive p : cmd.getParticipatingPrimitives()) {
@@ -103,21 +99,9 @@ class FixVerifier {
                 .add(plan.getRelation().getUniqueId());
         }
         for (Map<String, String> tags : relationIds.keySet()) {
-            Geometry coverage = coverageOf(tags, scope, extractedInners);
+            Geometry coverage = coverageOf(tags, scope);
             if (coverage != null) {
                 coverageBefore.put(tags, coverage);
-            }
-        }
-    }
-
-    private static void collectExtractedInners(List<FixOp> ops, Set<Way> result) {
-        for (FixOp op : ops) {
-            if (op.getType() == FixOpType.EXTRACT_INNERS) {
-                op.getRings().forEach(ring -> result.addAll(ring.getSourceWays()));
-            } else if (op.getType() == FixOpType.SPLIT_RELATION) {
-                for (ComponentResult comp : op.getComponents()) {
-                    if (comp != null) collectExtractedInners(comp.getOperations(), result);
-                }
             }
         }
     }
@@ -146,7 +130,7 @@ class FixVerifier {
 
         for (Map.Entry<Map<String, String>, Geometry> entry : coverageBefore.entrySet()) {
             Geometry before = entry.getValue();
-            Geometry now = coverageOf(entry.getKey(), after, Set.of());
+            Geometry now = coverageOf(entry.getKey(), after);
             if (now == null) continue;
             if (!isSameArea(before, now)) {
                 double changed = overlay(before, now, OverlayNG.SYMDIFFERENCE).getArea();
@@ -198,6 +182,16 @@ class FixVerifier {
         return cover(ways, overlay(ringArea(outer), ringArea(inner), OverlayNG.DIFFERENCE));
     }
 
+    /** Returns true if a closed ring encloses one area and does not cross or touch itself. */
+    static boolean isSimple(List<Node> ring) {
+        return ring.size() >= 4 && GF.createPolygon(GeometryUtils.nodesToClosedCoords(ring)).isValid();
+    }
+
+    /** Returns true if two rings have ground in common, not just an edge. */
+    static boolean overlap(List<Node> a, List<Node> b) {
+        return !isSameArea(overlay(ringArea(a), ringArea(b), OverlayNG.INTERSECTION), GF.createPolygon());
+    }
+
     /** Returns true if the closed ways together cover exactly the area inside the ring. */
     static boolean coversRing(List<List<Node>> ways, List<Node> ring) {
         return cover(ways, ringArea(ring));
@@ -229,8 +223,7 @@ class FixVerifier {
      * Returns the ground covered by everything that has all the given tags, or null if part
      * of it has no well-defined shape (for example rings that do not close).
      */
-    private static Geometry coverageOf(Map<String, String> tags, Collection<OsmPrimitive> primitives,
-            Set<Way> ignoredInners) {
+    private static Geometry coverageOf(Map<String, String> tags, Collection<OsmPrimitive> primitives) {
         List<Geometry> parts = new ArrayList<>();
         for (OsmPrimitive p : primitives) {
             if (!p.getKeys().entrySet().containsAll(tags.entrySet())) continue;
@@ -239,7 +232,7 @@ class FixVerifier {
                     parts.add(ringArea(w.getNodes()));
                 }
             } else if (p instanceof Relation r) {
-                Geometry area = relationArea(r, ignoredInners);
+                Geometry area = relationArea(r);
                 if (area == null) return null;
                 parts.add(area);
             }
@@ -247,7 +240,7 @@ class FixVerifier {
         return union(parts);
     }
 
-    private static Geometry relationArea(Relation relation, Set<Way> ignoredInners) {
+    private static Geometry relationArea(Relation relation) {
         List<Way> outers = new ArrayList<>();
         List<Way> inners = new ArrayList<>();
         for (RelationMember m : relation.getMembers()) {
@@ -256,7 +249,7 @@ class FixVerifier {
             if (w.isIncomplete() || w.hasIncompleteNodes()) return null;
             if (!"inner".equals(m.getRole())) {
                 outers.add(w);
-            } else if (!ignoredInners.contains(w)) {
+            } else {
                 inners.add(w);
             }
         }

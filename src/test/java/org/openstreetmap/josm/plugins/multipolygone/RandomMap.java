@@ -2,6 +2,7 @@ package org.openstreetmap.josm.plugins.multipolygone;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,7 +59,9 @@ final class RandomMap {
         for (int i = 0; i < relations; i++) {
             // Now and then two relations cover the same ground
             if (cells == null || random.nextInt(4) > 0) cells = randomCells();
-            addRelation(outlineOf(cells));
+            List<List<Node>> loops = outlineOf(cells);
+            // Now and then the relation also leaves out some tagged cells, often at its edge
+            addRelation(loops, random.nextInt(3) == 0 ? cellsToLeaveOut(cells, loops) : List.of());
         }
         boolean someUnknown = random.nextInt(3) == 0;
         for (OsmPrimitive p : ds.allPrimitives()) {
@@ -84,6 +87,26 @@ final class RandomMap {
             }
         }
         return cells;
+    }
+
+    /** Up to three cells, joined into areas where they touch. Never the whole of an outline loop. */
+    private List<List<Node>> cellsToLeaveOut(boolean[][] cells, List<List<Node>> outline) {
+        List<int[]> covered = new ArrayList<>();
+        for (int row = 1; row <= SIZE; row++) {
+            for (int col = 1; col <= SIZE; col++) {
+                if (cells[row][col]) covered.add(new int[] {row, col});
+            }
+        }
+        boolean[][] out = new boolean[SIZE + 2][SIZE + 2];
+        int count = Math.min(1 + random.nextInt(3), covered.size() - 1);
+        for (int i = 0; i < count; i++) {
+            int[] cell = covered.remove(random.nextInt(covered.size()));
+            out[cell[0]][cell[1]] = true;
+        }
+        List<List<Node>> loops = outlineOf(out);
+        loops.removeIf(loop -> !isCounterClockwise(loop)
+            || outline.stream().anyMatch(o -> new HashSet<>(o).equals(new HashSet<>(loop))));
+        return loops;
     }
 
     /** The outline as closed loops with the covered cells on their left. */
@@ -123,7 +146,7 @@ final class RandomMap {
         return loops;
     }
 
-    private void addRelation(List<List<Node>> loops) {
+    private void addRelation(List<List<Node>> loops, List<List<Node>> leftOut) {
         boolean preferClosedWays = random.nextInt(3) == 0;
         List<RelationMember> members = new ArrayList<>();
         for (List<Node> loop : loops) {
@@ -138,6 +161,11 @@ final class RandomMap {
                 List<Node> key = a.getUniqueId() < b.getUniqueId() ? List.of(a, b) : List.of(b, a);
                 members.add(new RelationMember(role, edges.computeIfAbsent(key, this::addWay)));
             }
+        }
+        for (List<Node> loop : leftOut) {
+            Way w = addWay(loop);
+            if (!w.hasKeys()) w.put("leisure", "garden");
+            members.add(new RelationMember("inner", w));
         }
         Relation r = new Relation(nextId++, 1);
         r.put("type", random.nextInt(8) == 0 ? "boundary" : "multipolygon");

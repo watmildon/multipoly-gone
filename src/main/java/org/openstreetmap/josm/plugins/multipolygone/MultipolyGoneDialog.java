@@ -460,6 +460,9 @@ public class MultipolyGoneDialog extends ToggleDialog
                             addUntaggedSources(ring.getSourceWays(), insignificantTags, result);
                         }
                     }
+                    for (WayChainBuilder.Ring outer : op.getReshapedOuters().keySet()) {
+                        addUntaggedSources(outer.getSourceWays(), insignificantTags, result);
+                    }
                 }
                 case DISSOLVE -> {
                     deletesRelation = true;

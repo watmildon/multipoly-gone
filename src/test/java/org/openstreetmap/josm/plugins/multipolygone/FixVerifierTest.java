@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -217,6 +218,34 @@ class FixVerifierTest {
     }
 
     /** The outer is chained and then merged with its inner: the chained way is not needed. */
+    /** One fix uses an existing way as its outline while another wants to reshape that same way. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void wayStandingInForAnotherRing_isNotReshaped(boolean meadowFirst) {
+        Node a = node(2, 2);
+        Node b = node(2, 4);
+        Node c = node(4, 4);
+        Node d = node(4, 2);
+        Way hole = way(a, b, c, d, a);
+        Way garden = way(b, node(2, 6), node(4, 6), c, b);
+        garden.put("leisure", "garden");
+        Way outer = way(square(0, 0, 8));
+        Relation wood = relation("multipolygon", "natural", "wood",
+            "outer", outer, "inner", hole, "inner", garden);
+        Relation meadow = relation("multipolygon", "landuse", "meadow",
+            "outer", way(a, b, c), "outer", way(c, d, a));
+
+        List<FixPlan> plans = new ArrayList<>(MultipolygonAnalyzer.findFixableRelations(ds));
+        assertEquals(2, plans.size());
+        plans.sort(Comparator.comparing(plan -> (plan.getRelation() == meadow) != meadowFirst));
+        MultipolygonFixer.fixRelations(plans);
+
+        List<Way> meadows = closedWaysWith("landuse", "meadow");
+        assertEquals(1, meadows.size());
+        assertEquals(Set.of(a, b, c, d), Set.copyOf(meadows.get(0).getNodes()));
+        assertEquals(2, wood.getMembersCount());
+    }
+
     @Test
     void chainedOuterWithTouchingInner_leavesNoStrayWay() {
         Node sw = node(0, 0);
