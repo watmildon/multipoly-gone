@@ -1,24 +1,33 @@
 package org.openstreetmap.josm.plugins.multipolygone;
 
-import java.io.FileOutputStream;
-import java.io.OutputStreamWriter;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 import java.io.PrintWriter;
-import java.nio.charset.StandardCharsets;
+import java.io.StringWriter;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.openstreetmap.josm.data.coor.EastNorth;
 import org.openstreetmap.josm.data.coor.LatLon;
 import org.openstreetmap.josm.data.osm.DataSet;
 import org.openstreetmap.josm.data.osm.Node;
-
+import org.openstreetmap.josm.data.osm.OsmPrimitive;
 import org.openstreetmap.josm.data.osm.Relation;
 import org.openstreetmap.josm.data.osm.Way;
 import org.openstreetmap.josm.data.projection.ProjectionRegistry;
@@ -28,14 +37,23 @@ import org.openstreetmap.josm.io.OsmWriterFactory;
 /**
  * Utility that analyzes all break test cases, updates _test_node_count on
  * existing test nodes, and creates new test nodes at centroids of uncovered
- * result polygons. Writes the updated OSM file back to disk.
+ * result polygons. Writes the updated OSM file back to disk, keeping its IDs.
  *
- * Run: ./gradlew test --tests "BreakRegressionUpdater.updateTestData"
+ * <p>This accepts whatever Break currently produces as correct, so it only runs on request.
+ * Review the diff of the .osm file afterwards.
+ *
+ * <p>Run: ./gradlew test --tests "*BreakRegressionUpdater" -PupdateBreakData
  */
 class BreakRegressionUpdater {
 
     @RegisterExtension
     static JosmTestSetup josm = new JosmTestSetup();
+
+    private static final Path DATA_FILE = Paths.get("tests", "unit-tests-break-polygon.osm");
+
+    /** An object's own ID, or a reference to one, with the text around it. */
+    private static final Pattern ID = Pattern.compile(
+        "(<(node|way|relation) id=['\"]|<(nd) ref=['\"]|<member type=['\"](node|way|relation)['\"] ref=['\"])(-?\\d+)");
 
     private static DataSet ds;
 
@@ -44,7 +62,16 @@ class BreakRegressionUpdater {
         ds = JosmTestSetup.loadDataSet("unit-tests-break-polygon.osm");
     }
 
+    /** Always runs, and never writes: saving the file without changes must not renumber it. */
     @Test
+    void savingKeepsIds() throws Exception {
+        String original = Files.readString(DATA_FILE);
+        assertEquals(idsIn(original), idsIn(toXmlWithIdsOf(original)));
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "updateBreakData", matches = "true",
+        disabledReason = "Rewrites test data; run with -PupdateBreakData")
     void updateTestData() throws Exception {
         Set<String> closedWayIds = new LinkedHashSet<>();
         Set<String> relationIds = new LinkedHashSet<>();
@@ -92,15 +119,59 @@ class BreakRegressionUpdater {
         System.out.printf("Updated: %d, Added count to existing: %d, New nodes: %d%n",
             updates, adds, newNodes);
 
-        // Write the modified dataset back
-        Path outPath = Paths.get("tests", "unit-tests-break-polygon.osm").toAbsolutePath();
-        try (PrintWriter pw = new PrintWriter(
-                new OutputStreamWriter(new FileOutputStream(outPath.toFile()),
-                    StandardCharsets.UTF_8))) {
+        Files.writeString(DATA_FILE, toXmlWithIdsOf(Files.readString(DATA_FILE)));
+        System.out.println("Wrote: " + DATA_FILE.toAbsolutePath());
+    }
+
+    /**
+     * Returns the dataset as XML, with the IDs that its objects have in the original file.
+     * JOSM gives objects with negative IDs new ones on every load, counting down in file order,
+     * so the n-th object of a type in the file is the one with the n-th highest ID.
+     */
+    private static String toXmlWithIdsOf(String original) {
+        Map<String, List<Long>> idsInFile = new HashMap<>();
+        Matcher m = ID.matcher(original);
+        while (m.find()) {
+            long id = Long.parseLong(m.group(5));
+            if (m.group(2) != null && id < 0) {
+                idsInFile.computeIfAbsent(m.group(2), k -> new ArrayList<>()).add(id);
+            }
+        }
+        Map<String, String> newToOld = new HashMap<>();
+        mapIds("node", ds.getNodes(), idsInFile, newToOld);
+        mapIds("way", ds.getWays(), idsInFile, newToOld);
+        mapIds("relation", ds.getRelations(), idsInFile, newToOld);
+
+        StringWriter xml = new StringWriter();
+        try (PrintWriter pw = new PrintWriter(xml)) {
             OsmWriter writer = OsmWriterFactory.createOsmWriter(pw, false, "0.6");
             writer.write(ds);
         }
-        System.out.println("Wrote: " + outPath);
+        return ID.matcher(xml.toString().replace("\r\n", "\n")).replaceAll(r ->
+            Matcher.quoteReplacement(r.group(1) + newToOld.getOrDefault(typeOf(r.group(2), r.group(3),
+                r.group(4)) + r.group(5), r.group(5))));
+    }
+
+    private static void mapIds(String type, Collection<? extends OsmPrimitive> primitives,
+            Map<String, List<Long>> idsInFile, Map<String, String> newToOld) {
+        List<Long> fileIds = idsInFile.getOrDefault(type, List.of());
+        List<Long> loadedIds = primitives.stream().filter(OsmPrimitive::isNew)
+            .map(OsmPrimitive::getUniqueId).sorted(Comparator.reverseOrder()).collect(Collectors.toList());
+        long unused = fileIds.stream().mapToLong(Long::longValue).min().orElse(0);
+        for (int i = 0; i < loadedIds.size(); i++) {
+            // Objects added since loading come last, and get the next free IDs
+            long id = i < fileIds.size() ? fileIds.get(i) : --unused;
+            newToOld.put(type + loadedIds.get(i), String.valueOf(id));
+        }
+    }
+
+    private static String typeOf(String objectType, String nd, String memberType) {
+        return objectType != null ? objectType : nd != null ? "node" : memberType;
+    }
+
+    private static List<String> idsIn(String xml) {
+        return ID.matcher(xml).results().map(r -> r.group(1).replace('"', '\'') + r.group(5))
+            .collect(Collectors.toList());
     }
 
     /**

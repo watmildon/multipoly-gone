@@ -52,6 +52,10 @@ test {
         '--add-exports=java.desktop/com.sun.imageio.spi=ALL-UNNAMED'
     ]
     maxHeapSize = '1g'
+    // BreakRegressionUpdater rewrites test data, so it only runs with -PupdateBreakData
+    if (project.hasProperty('updateBreakData')) {
+        systemProperty 'updateBreakData', 'true'
+    }
     testLogging {
         showStandardStreams = true
     }
