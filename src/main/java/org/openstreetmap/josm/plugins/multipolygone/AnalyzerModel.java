@@ -480,6 +480,15 @@ class FixPlan {
         });
     }
 
+    /**
+     * Returns true if the relation would be deleted or split, which is only allowed if it is
+     * known that it does not belong to another relation.
+     */
+    boolean needsKnownParents() {
+        return dissolvesRelation()
+            || operations.stream().anyMatch(op -> op.getType() == FixOpType.SPLIT_RELATION);
+    }
+
     /** Returns the set of all member ways referenced by this plan's relation. */
     public Set<Way> getMemberWays() {
         Set<Way> ways = new HashSet<>();

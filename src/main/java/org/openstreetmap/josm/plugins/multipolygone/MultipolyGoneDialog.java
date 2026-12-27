@@ -545,13 +545,12 @@ public class MultipolyGoneDialog extends ToggleDialog
      *       cleanup candidates)</li>
      *   <li>Both ways in DEDUPLICATE_WAYS (the duplicate is deleted; the survivor's parent
      *       set determines whether the dedup is safe at all)</li>
-     *   <li>The relation itself whenever the plan could delete it (DISSOLVE, TOUCHING_INNER_MERGE,
-     *       or a SPLIT_RELATION where every component dissolves) — so we know whether the
-     *       relation has parents</li>
+     *   <li>The relation itself whenever the plan would delete or split it — so we know whether
+     *       the relation has parents</li>
      *   <li>Recursively walks SPLIT_RELATION sub-component operations</li>
      * </ul>
      */
-    private Set<OsmPrimitive> findPrimitivesNeedingReferrers(List<FixPlan> plans) {
+    static Set<OsmPrimitive> findPrimitivesNeedingReferrers(List<FixPlan> plans) {
         Set<String> mpInsignificantTags = MultipolygonFixer.getInsignificantTagsForMultipolygon();
         Set<String> boundaryInsignificantTags = MultipolygonFixer.getInsignificantTagsForBoundary();
 
@@ -559,9 +558,8 @@ public class MultipolyGoneDialog extends ToggleDialog
         for (FixPlan plan : plans) {
             Set<String> insignificantTags = plan.isBoundary()
                 ? boundaryInsignificantTags : mpInsignificantTags;
-            boolean planDeletesRelation = collectFromOps(
-                plan.getOperations(), plan.getRelation(), insignificantTags, result);
-            if (planDeletesRelation && !plan.getRelation().isReferrersDownloaded()) {
+            collectFromOps(plan.getOperations(), plan.getRelation(), insignificantTags, result);
+            if (plan.needsKnownParents() && !plan.getRelation().isReferrersDownloaded()) {
                 result.add(plan.getRelation());
             }
         }
@@ -569,12 +567,10 @@ public class MultipolyGoneDialog extends ToggleDialog
     }
 
     /**
-     * Walks a list of ops, adding deletion/mutation-candidate primitives to {@code result}.
-     * Returns true if any op in the list could cause the enclosing relation to be deleted.
+     * Walks a list of ops, adding deletion/mutation-candidate ways to {@code result}.
      */
-    private static boolean collectFromOps(List<FixOp> ops, Relation relation,
+    private static void collectFromOps(List<FixOp> ops, Relation relation,
             Set<String> insignificantTags, Set<OsmPrimitive> result) {
-        boolean deletesRelation = false;
         for (FixOp op : ops) {
             switch (op.getType()) {
                 case CONSOLIDATE_RINGS -> {
@@ -612,7 +608,6 @@ public class MultipolyGoneDialog extends ToggleDialog
                     }
                 }
                 case DISSOLVE -> {
-                    deletesRelation = true;
                     if (op.getRings() != null) {
                         for (WayChainBuilder.Ring ring : op.getRings()) {
                             addUntaggedSources(ring.getSourceWays(), insignificantTags, result);
@@ -620,7 +615,6 @@ public class MultipolyGoneDialog extends ToggleDialog
                     }
                 }
                 case TOUCHING_INNER_MERGE -> {
-                    deletesRelation = true;
                     for (RelationMember m : relation.getMembers()) {
                         if (m.isWay()) {
                             addUntaggedSources(List.of(m.getWay()), insignificantTags, result);
@@ -641,19 +635,15 @@ public class MultipolyGoneDialog extends ToggleDialog
                 }
                 case SPLIT_RELATION -> {
                     if (op.getComponents() != null) {
-                        boolean allDissolve = true;
                         for (ComponentResult comp : op.getComponents()) {
                             if (comp == null) continue;
-                            if (!comp.dissolvesCompletely()) allDissolve = false;
                             collectFromOps(comp.getOperations(), relation, insignificantTags, result);
                         }
-                        if (allDissolve) deletesRelation = true;
                     }
                 }
                 default -> { }
             }
         }
-        return deletesRelation;
     }
 
     /**

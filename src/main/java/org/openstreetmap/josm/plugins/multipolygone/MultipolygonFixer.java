@@ -272,6 +272,20 @@ public class MultipolygonFixer {
     }
 
     /**
+     * Fail-closed: the relation could belong to another one that has not been downloaded, so it
+     * must not be deleted or split. The user is asked to download before the first pass, but a
+     * later pass can come across more of these. They stay in the list for the next time.
+     */
+    private static boolean parentsAreUnknown(FixPlan plan) {
+        boolean unknown = plan.needsKnownParents() && !plan.getRelation().isReferrersDownloaded();
+        if (unknown) {
+            Logging.info("Multipoly-Gone: relation {0} left alone, its parent relations are not downloaded",
+                plan.getRelation().getUniqueId());
+        }
+        return unknown;
+    }
+
+    /**
      * Runs one pass of fixes and checks the result, leaving the commands executed.
      *
      * @return the executed commands
@@ -280,7 +294,7 @@ public class MultipolygonFixer {
      */
     private static List<Command> buildAndExecute(List<FixPlan> plans, PlanFilter filter) {
         List<FixPlan> freshPlans = refreshPlans(plans);
-        freshPlans.removeIf(filter.negate());
+        freshPlans.removeIf(plan -> !filter.test(plan) || parentsAreUnknown(plan));
         if (freshPlans.isEmpty()) {
             return List.of();
         }
@@ -339,7 +353,7 @@ public class MultipolygonFixer {
 
             // Re-analyze for newly fixable relations
             List<FixPlan> newPlans = MultipolygonAnalyzer.findFixableRelations(ds);
-            newPlans.removeIf(filter.negate());
+            newPlans.removeIf(plan -> !filter.test(plan) || parentsAreUnknown(plan));
             if (newPlans.size() >= currentPlans.size()) {
                 Logging.warn("Multipoly-Gone: iteration did not reduce fixable count ({0} -> {1}), stopping",
                     currentPlans.size(), newPlans.size());
