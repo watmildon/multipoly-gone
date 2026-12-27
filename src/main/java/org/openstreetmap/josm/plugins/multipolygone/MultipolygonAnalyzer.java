@@ -1181,6 +1181,17 @@ public class MultipolygonAnalyzer {
             }
         }
 
+        // Loops cut from one self-touching ring share its source ways, and extracting a loop
+        // removes those from the relation. Keep them all; the next pass sees separate ways.
+        Set<Way> retainedSources = new HashSet<>();
+        retained.forEach(ring -> retainedSources.addAll(ring.getSourceWays()));
+        for (WayChainBuilder.Ring ring : List.copyOf(extractable)) {
+            if (ring.getSourceWays().stream().anyMatch(retainedSources::contains)) {
+                extractable.remove(ring);
+                retained.add(ring);
+            }
+        }
+
         // Extract standalone outers if any exist — but not if identity-protected,
         // since all outers should stay in the relation as one feature
         if (!extractable.isEmpty() && !identityProtected) {

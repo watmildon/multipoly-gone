@@ -1,0 +1,339 @@
+package org.openstreetmap.josm.plugins.multipolygone;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import org.locationtech.jts.geom.Coordinate;
+import org.locationtech.jts.geom.Geometry;
+import org.locationtech.jts.geom.GeometryFactory;
+import org.locationtech.jts.geom.LineString;
+import org.locationtech.jts.geom.Location;
+import org.locationtech.jts.geom.Point;
+import org.locationtech.jts.geom.Polygon;
+import org.locationtech.jts.algorithm.RayCrossingCounter;
+import org.locationtech.jts.operation.overlayng.OverlayNG;
+import org.locationtech.jts.operation.overlayng.OverlayNGRobust;
+import org.locationtech.jts.operation.polygonize.Polygonizer;
+import org.openstreetmap.josm.command.Command;
+import org.openstreetmap.josm.data.osm.DataSet;
+import org.openstreetmap.josm.data.osm.Node;
+import org.openstreetmap.josm.data.osm.OsmPrimitive;
+import org.openstreetmap.josm.data.osm.Relation;
+import org.openstreetmap.josm.data.osm.RelationMember;
+import org.openstreetmap.josm.data.osm.Way;
+import org.openstreetmap.josm.data.projection.ProjectionRegistry;
+import org.openstreetmap.josm.tools.Logging;
+
+/**
+ * Checks that a batch of fixes did not damage the data (issue #23). Create one before the
+ * commands run, then call {@link #findProblems} after.
+ *
+ * <p>Three things must hold:
+ * <ul>
+ *   <li>Nothing that still exists refers to something deleted.</li>
+ *   <li>Ways that had tags of their own still have them.</li>
+ *   <li>For the tags of every fixed relation, the ground covered by those tags is the same as
+ *       before. It does not matter whether relations or ways carry the tags.</li>
+ * </ul>
+ */
+class FixVerifier {
+
+    /** Coverage may differ by a strip this wide along the outline, to allow for rounding. */
+    private static final double TOLERANCE_METERS = 1e-4;
+
+    private static final GeometryFactory GF = new GeometryFactory();
+
+    private final DataSet ds;
+    private final List<Command> commands;
+    /** Everything the fix can affect: the relations, their member ways, and command targets. */
+    private final Set<OsmPrimitive> scope = new LinkedHashSet<>();
+    private final Map<Way, Map<String, String>> wayTagsBefore = new LinkedHashMap<>();
+    /** Tags of the fixed relations, with the ground they covered before the fix. */
+    private final Map<Map<String, String>, Geometry> coverageBefore = new LinkedHashMap<>();
+    private final Map<Map<String, String>, List<Long>> relationIds = new HashMap<>();
+
+    /**
+     * @param plans    the fixes about to be made
+     * @param commands the commands that make them, not yet executed
+     */
+    FixVerifier(DataSet ds, List<FixPlan> plans, List<Command> commands) {
+        this.ds = ds;
+        this.commands = commands;
+        // EXTRACT_INNERS takes an inner out of the relation and fills in its hole. That is a
+        // known problem (issue #25) with its own expected results, so allow for it here.
+        Set<Way> extractedInners = new HashSet<>();
+        for (FixPlan plan : plans) {
+            scope.add(plan.getRelation());
+            scope.addAll(plan.getMemberWays());
+            collectExtractedInners(plan.getOperations(), extractedInners);
+        }
+        for (Command cmd : commands) {
+            for (OsmPrimitive p : cmd.getParticipatingPrimitives()) {
+                if (p.getDataSet() == ds) scope.add(p);
+            }
+        }
+        // A chained ring may be replaced by an identical way that no command mentions
+        for (OsmPrimitive p : List.copyOf(scope)) {
+            if (p instanceof Way member && member.getDataSet() == ds) {
+                for (OsmPrimitive referrer : member.firstNode().getReferrers()) {
+                    if (referrer instanceof Way w && w.isClosed()) scope.add(w);
+                }
+            }
+        }
+        Set<String> insignificant = new HashSet<>(MultipolygonFixer.getInsignificantTagsForMultipolygon());
+        insignificant.addAll(MultipolygonFixer.getInsignificantTagsForBoundary());
+        for (OsmPrimitive p : scope) {
+            if (p instanceof Way w && MultipolygonFixer.hasSignificantTags(w, insignificant)) {
+                wayTagsBefore.put(w, w.getKeys());
+            }
+        }
+        for (FixPlan plan : plans) {
+            Map<String, String> tags = tagsOf(plan.getRelation());
+            if (tags.isEmpty()) continue; // would match every way
+            relationIds.computeIfAbsent(tags, k -> new ArrayList<>())
+                .add(plan.getRelation().getUniqueId());
+        }
+        for (Map<String, String> tags : relationIds.keySet()) {
+            Geometry coverage = coverageOf(tags, scope, extractedInners);
+            if (coverage != null) {
+                coverageBefore.put(tags, coverage);
+            }
+        }
+    }
+
+    private static void collectExtractedInners(List<FixOp> ops, Set<Way> result) {
+        for (FixOp op : ops) {
+            if (op.getType() == FixOpType.EXTRACT_INNERS) {
+                op.getRings().forEach(ring -> result.addAll(ring.getSourceWays()));
+            } else if (op.getType() == FixOpType.SPLIT_RELATION) {
+                for (ComponentResult comp : op.getComponents()) {
+                    if (comp != null) collectExtractedInners(comp.getOperations(), result);
+                }
+            }
+        }
+    }
+
+    /**
+     * Checks the data after the commands have run.
+     * @return a description of each problem, empty if the fix is sound
+     */
+    List<String> findProblems() {
+        Set<OsmPrimitive> after = new LinkedHashSet<>(scope);
+        for (Command cmd : commands) {
+            after.addAll(cmd.getParticipatingPrimitives());
+        }
+        after.removeIf(p -> p.isDeleted() || p.getDataSet() != ds);
+
+        List<String> problems = new ArrayList<>();
+        findDanglingReferences(after, problems);
+        wayTagsBefore.forEach((way, tags) -> {
+            if (way.isDeleted() || !way.getKeys().entrySet().containsAll(tags.entrySet())) {
+                problems.add("way " + way.getUniqueId() + " would lose its own tags " + tags);
+            }
+        });
+        if (!problems.isEmpty()) {
+            return problems; // no point measuring broken shapes
+        }
+
+        for (Map.Entry<Map<String, String>, Geometry> entry : coverageBefore.entrySet()) {
+            Geometry before = entry.getValue();
+            Geometry now = coverageOf(entry.getKey(), after, Set.of());
+            if (now == null) continue;
+            if (!isSameArea(before, now)) {
+                double changed = overlay(before, now, OverlayNG.SYMDIFFERENCE).getArea();
+                problems.add(String.format("the area covered by %s would change by %.1f%% (relations %s)",
+                    entry.getKey(), 100 * changed / Math.max(before.getArea(), now.getArea()),
+                    relationIds.get(entry.getKey())));
+            }
+        }
+        return problems;
+    }
+
+    private void findDanglingReferences(Set<OsmPrimitive> touched, List<String> problems) {
+        for (Relation r : ds.getRelations()) {
+            if (r.isDeleted()) continue;
+            for (RelationMember m : r.getMembers()) {
+                if (m.getMember().isDeleted() || m.getMember().getDataSet() != ds) {
+                    problems.add("relation " + r.getUniqueId() + " would contain deleted "
+                        + m.getType() + " " + m.getUniqueId());
+                }
+            }
+        }
+        for (OsmPrimitive p : touched) {
+            if (p instanceof Way w) {
+                if (w.getNodesCount() < 2) {
+                    problems.add("way " + w.getUniqueId() + " would have fewer than 2 nodes");
+                }
+                for (Node n : w.getNodes()) {
+                    if (n.isDeleted() || n.getDataSet() != ds) {
+                        problems.add("way " + w.getUniqueId() + " would contain deleted node "
+                            + n.getUniqueId());
+                    }
+                }
+            } else if (p instanceof Relation r && r.isEmpty()) {
+                problems.add("relation " + r.getUniqueId() + " would have no members");
+            }
+        }
+    }
+
+    // ---- Coverage ----
+
+    private static boolean isSameArea(Geometry a, Geometry b) {
+        double tolerance = Math.max(a.getLength(), b.getLength())
+            * TOLERANCE_METERS / ProjectionRegistry.getProjection().getMetersPerUnit();
+        return overlay(a, b, OverlayNG.SYMDIFFERENCE).getArea() <= tolerance;
+    }
+
+    /** Returns true if the closed ways together cover exactly the outer minus the inner. */
+    static boolean coversOuterMinusInner(List<List<Node>> ways, List<Node> outer, List<Node> inner) {
+        return cover(ways, overlay(ringArea(outer), ringArea(inner), OverlayNG.DIFFERENCE));
+    }
+
+    /** Returns true if the closed ways together cover exactly the area inside the ring. */
+    static boolean coversRing(List<List<Node>> ways, List<Node> ring) {
+        return cover(ways, ringArea(ring));
+    }
+
+    private static boolean cover(List<List<Node>> ways, Geometry expected) {
+        List<Geometry> parts = new ArrayList<>();
+        for (List<Node> way : ways) {
+            if (way.size() < 4) return false;
+            parts.add(ringArea(way));
+        }
+        return isSameArea(union(parts), expected);
+    }
+
+    /** The relation's tags that describe the feature, leaving out test annotations. */
+    private static Map<String, String> tagsOf(Relation relation) {
+        Map<String, String> tags = new HashMap<>(relation.getKeys());
+        tags.remove("type");
+        tags.keySet().removeIf(key -> key.startsWith("_"));
+        return tags;
+    }
+
+    /**
+     * Returns the ground covered by everything that has all the given tags, or null if part
+     * of it has no well-defined shape (for example rings that do not close).
+     */
+    private static Geometry coverageOf(Map<String, String> tags, Collection<OsmPrimitive> primitives,
+            Set<Way> ignoredInners) {
+        List<Geometry> parts = new ArrayList<>();
+        for (OsmPrimitive p : primitives) {
+            if (!p.getKeys().entrySet().containsAll(tags.entrySet())) continue;
+            if (p instanceof Way w) {
+                if (w.isClosed() && w.getNodesCount() >= 4 && !w.hasIncompleteNodes()) {
+                    parts.add(ringArea(w.getNodes()));
+                }
+            } else if (p instanceof Relation r) {
+                Geometry area = relationArea(r, ignoredInners);
+                if (area == null) return null;
+                parts.add(area);
+            }
+        }
+        return union(parts);
+    }
+
+    private static Geometry relationArea(Relation relation, Set<Way> ignoredInners) {
+        List<Way> outers = new ArrayList<>();
+        List<Way> inners = new ArrayList<>();
+        for (RelationMember m : relation.getMembers()) {
+            if (!m.isWay()) continue;
+            Way w = m.getWay();
+            if (w.isIncomplete() || w.hasIncompleteNodes()) return null;
+            if (!"inner".equals(m.getRole())) {
+                outers.add(w);
+            } else if (!ignoredInners.contains(w)) {
+                inners.add(w);
+            }
+        }
+        Optional<List<WayChainBuilder.Ring>> outerRings = WayChainBuilder.buildRings(outers);
+        if (outerRings.isEmpty()) return null;
+        Map<WayChainBuilder.Ring, List<Geometry>> holes = new HashMap<>();
+        if (!inners.isEmpty()) {
+            Optional<List<WayChainBuilder.Ring>> innerRings = WayChainBuilder.buildRings(inners);
+            if (innerRings.isEmpty()) return null;
+            for (WayChainBuilder.Ring inner : innerRings.get()) {
+                WayChainBuilder.Ring outer =
+                    MultipolygonAnalyzer.findContainingRing(inner.getNodes(), outerRings.get());
+                if (outer != null) {
+                    holes.computeIfAbsent(outer, k -> new ArrayList<>()).add(ringArea(inner.getNodes()));
+                }
+            }
+        }
+        List<Geometry> parts = new ArrayList<>();
+        for (WayChainBuilder.Ring outer : outerRings.get()) {
+            Geometry area = ringArea(outer.getNodes());
+            List<Geometry> cut = holes.get(outer);
+            parts.add(cut == null ? area : overlay(area, union(cut), OverlayNG.DIFFERENCE));
+        }
+        return union(parts);
+    }
+
+    /**
+     * The area inside a ring by the even-odd rule, which is how JOSM draws it. A ring that
+     * crosses or touches itself is cut into simple faces first.
+     */
+    private static Geometry ringArea(List<Node> nodes) {
+        Coordinate[] coords = GeometryUtils.nodesToClosedCoords(nodes);
+        Polygon polygon = GF.createPolygon(coords);
+        if (polygon.isValid()) return polygon;
+
+        LineString line = GF.createLineString(coords);
+        Polygonizer polygonizer = new Polygonizer();
+        polygonizer.add(OverlayNGRobust.union(line));
+        List<Geometry> inside = new ArrayList<>();
+        for (Object face : polygonizer.getPolygons()) {
+            Point p = ((Polygon) face).getInteriorPoint();
+            if (RayCrossingCounter.locatePointInRing(p.getCoordinate(), coords) == Location.INTERIOR) {
+                inside.add((Polygon) face);
+            }
+        }
+        return union(inside);
+    }
+
+    private static Geometry union(List<Geometry> parts) {
+        if (parts.isEmpty()) return GF.createPolygon();
+        if (parts.size() == 1) return parts.get(0);
+        return OverlayNGRobust.union(GF.buildGeometry(
+            parts.stream().flatMap(FixVerifier::polygonsIn).collect(Collectors.toList())));
+    }
+
+    private static java.util.stream.Stream<Geometry> polygonsIn(Geometry g) {
+        return java.util.stream.IntStream.range(0, g.getNumGeometries())
+            .mapToObj(g::getGeometryN).filter(p -> p instanceof Polygon && !p.isEmpty());
+    }
+
+    private static Geometry overlay(Geometry a, Geometry b, int op) {
+        return OverlayNGRobust.overlay(a, b, op);
+    }
+
+    /** Runs the commands, undoing the ones that ran if any of them fails. */
+    static void execute(List<Command> commands) {
+        int done = 0;
+        try {
+            for (Command cmd : commands) {
+                cmd.executeCommand();
+                done++;
+            }
+        } catch (RuntimeException e) {
+            Logging.error("Multipoly-Gone: command {0} of {1} failed, undoing", done + 1, commands.size());
+            undo(commands.subList(0, done));
+            throw e;
+        }
+    }
+
+    static void undo(List<Command> commands) {
+        for (int i = commands.size() - 1; i >= 0; i--) {
+            commands.get(i).undoCommand();
+        }
+    }
+}

@@ -35,9 +35,19 @@ class TouchingInnerMerger {
 
     /**
      * Try to merge a single outer ring with a single inner that share nodes.
-     * Returns the merged way node lists and any new intersection nodes, or null if they don't share enough nodes.
+     * Returns the merged way node lists and any new intersection nodes, or null if they don't share enough
+     * nodes, or if the result would not cover exactly the outer minus the inner (issue #23).
      */
     static MergeResult tryTouchingInnerMerge(WayChainBuilder.Ring outerRing, List<Node> innerNodes) {
+        MergeResult result = merge(outerRing, innerNodes);
+        if (result != null
+                && !FixVerifier.coversOuterMinusInner(result.mergedWays, outerRing.getNodes(), innerNodes)) {
+            return null;
+        }
+        return result;
+    }
+
+    private static MergeResult merge(WayChainBuilder.Ring outerRing, List<Node> innerNodes) {
         List<Node> outerNodes = outerRing.getNodes();
 
         Set<Node> innerNodeSet = new HashSet<>();

@@ -84,9 +84,22 @@ class SelfIntersectionDecomposer {
     /**
      * Decomposes a self-intersecting ring into non-self-intersecting sub-rings.
      * Handles both segment-crossing intersections and vertex-touching (repeated node) cases.
-     * Returns null if the ring does not self-intersect.
+     * Returns null if the ring does not self-intersect, or if one loop lies inside another:
+     * as separate outers they would fill in what the single ring leaves out (issue #23).
      */
     static DecomposedRing decomposeIfSelfIntersecting(WayChainBuilder.Ring ring) {
+        DecomposedRing result = decompose(ring);
+        if (result != null) {
+            List<List<Node>> loops = new ArrayList<>();
+            for (WayChainBuilder.Ring sub : result.getSubRings()) {
+                loops.add(sub.getNodes());
+            }
+            if (!FixVerifier.coversRing(loops, ring.getNodes())) return null;
+        }
+        return result;
+    }
+
+    private static DecomposedRing decompose(WayChainBuilder.Ring ring) {
         List<Node> ringNodes = ring.getNodes();
 
         // First check for segment-segment crossings
