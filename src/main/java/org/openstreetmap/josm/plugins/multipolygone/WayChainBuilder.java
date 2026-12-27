@@ -54,7 +54,7 @@ public class WayChainBuilder {
      * Groups a mixed set of ways into separate closed rings.
      * Closed ways form their own ring. Open ways are chained together
      * by shared endpoints into closed loops.
-     * Returns empty if any open ways can't form valid rings.
+     * Returns empty if any ways can't form valid rings.
      */
     public static Optional<List<Ring>> buildRings(List<Way> ways) {
         if (ways == null || ways.isEmpty()) {
@@ -67,6 +67,7 @@ public class WayChainBuilder {
         // Closed ways each form their own ring
         for (Way way : ways) {
             if (way.isClosed()) {
+                if (way.getNodesCount() < 4) return Optional.empty(); // there and back: encloses nothing
                 rings.add(new Ring(new ArrayList<>(way.getNodes()), List.of(way)));
             } else {
                 openWays.add(way);
@@ -319,10 +320,13 @@ public class WayChainBuilder {
 
         List<Ring> rings = new ArrayList<>();
         List<Way> openWays = new ArrayList<>();
+        List<Way> leftover = new ArrayList<>();
 
-        // Closed ways always form their own ring
+        // Closed ways always form their own ring, unless they enclose nothing
         for (Way way : ways) {
-            if (way.isClosed()) {
+            if (way.isClosed() && way.getNodesCount() < 4) {
+                leftover.add(way);
+            } else if (way.isClosed()) {
                 rings.add(new Ring(new ArrayList<>(way.getNodes()), List.of(way)));
             } else {
                 openWays.add(way);
@@ -330,7 +334,7 @@ public class WayChainBuilder {
         }
 
         if (openWays.isEmpty()) {
-            return new PartialRingsResult(rings, new ArrayList<>());
+            return new PartialRingsResult(rings, leftover);
         }
 
         // Group open ways into connected components by shared nodes
@@ -352,8 +356,6 @@ public class WayChainBuilder {
                 uf.union(group.get(0), group.get(i));
             }
         }
-
-        List<Way> leftover = new ArrayList<>();
 
         // Try building rings from each connected component independently
         for (List<Way> component : uf.componentLists().values()) {

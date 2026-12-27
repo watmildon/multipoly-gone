@@ -341,8 +341,10 @@ class FixVerifier {
             .mapToObj(g::getGeometryN).filter(p -> p instanceof Polygon && !p.isEmpty());
     }
 
+    /** Only returns areas, without the lines and points where the two merely touch: JTS rejects a mix as input. */
     private static Geometry overlay(Geometry a, Geometry b, int op) {
-        return OverlayNGRobust.overlay(a, b, op);
+        List<Geometry> areas = polygonsIn(OverlayNGRobust.overlay(a, b, op)).collect(Collectors.toList());
+        return areas.isEmpty() ? GF.createPolygon() : GF.buildGeometry(areas);
     }
 
     /** Runs the commands, undoing the ones that ran if any of them fails. */

@@ -1262,6 +1262,7 @@ public class MultipolygonFixer {
      * Both lists must have the same length and represent closed ways (first == last).
      */
     static boolean ringsMatch(List<Node> ringNodes, List<Node> candidateNodes) {
+        if (ringNodes.size() != candidateNodes.size()) return false;
         int n = ringNodes.size() - 1; // unique node count (exclude closing duplicate)
         Node startNode = ringNodes.get(0);
         for (int startIdx = 0; startIdx < n; startIdx++) {
