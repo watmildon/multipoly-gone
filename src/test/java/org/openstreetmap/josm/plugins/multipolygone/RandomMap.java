@@ -24,7 +24,8 @@ final class RandomMap {
 
     private static final int SIZE = 6;
     private static final String[][] TAGS = {
-        {"landuse", "forest"}, {"natural", "water"}, {"natural", "wood"}, {"landuse", "grass"}};
+        {"landuse", "forest"}, {"natural", "water"}, {"natural", "wood"}, {"landuse", "grass"},
+        {"highway", "pedestrian"}};
 
     private final DataSet ds = new DataSet();
     private final Random random;
@@ -142,6 +143,7 @@ final class RandomMap {
         r.put("type", random.nextInt(8) == 0 ? "boundary" : "multipolygon");
         String[] tag = TAGS[random.nextInt(TAGS.length)];
         r.put(tag[0], tag[1]);
+        if ("highway".equals(tag[0]) && random.nextBoolean()) r.put("area", "yes");
         if (random.nextInt(5) == 0) r.put("name", "Name " + r.getUniqueId());
         r.setMembers(members);
         ds.addPrimitive(r);

@@ -13,6 +13,8 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.openstreetmap.josm.command.ChangeNodesCommand;
 import org.openstreetmap.josm.command.ChangePropertyCommand;
 import org.openstreetmap.josm.command.Command;
@@ -135,6 +137,27 @@ class FixVerifierTest {
 
     // ---- Damage found by random testing, one case per cause ----
 
+    /** Dissolving a pedestrian relation adds area=yes, which must not look like the other one growing. */
+    @Test
+    void addedAreaYes_isNotDamage() {
+        relation("multipolygon", "highway", "pedestrian", "outer", way(square(0, 0, 4)));
+        Relation withArea = relation("multipolygon", "highway", "pedestrian", "outer", way(square(0, 10, 4)));
+        withArea.put("area", "yes");
+        fixAll();
+        assertEquals(2, closedWaysWith("area", "yes").size());
+    }
+
+    /** Relation tags that JOSM or the plugin drops on purpose are not lost ground. */
+    @Test
+    void droppedTags_areNotDamage() {
+        Relation r = relation("multipolygon", "natural", "wood", "outer", way(square(0, 0, 4)));
+        r.put("source", "survey");
+        r.put("created_by", "JOSM");
+        r.put("tiger:county", "x");
+        fixAll();
+        assertEquals(1, closedWaysWith("natural", "wood").size());
+    }
+
     /** Two relations share the same untagged closed outer: each feature needs its own way. */
     @Test
     void sharedOuter_eachRelationKeepsItsTags() {
@@ -240,6 +263,22 @@ class FixVerifierTest {
         fixAll();
         assertFalse(south.isDeleted());
         assertTrue(north.isDeleted(), "Control: known to be unused");
+    }
+
+    // ---- Every test file ----
+
+    /** Fixing everything at once must be accepted too: the checks compare relations with each other. */
+    @ParameterizedTest
+    @ValueSource(strings = {"testdata.osm", "testdata-proposed.osm", "testdata-geometry.osm",
+        "testdata-boundary.osm", "testdata-realworld.osm", "testdata-finalboss.osm",
+        "regression/real-data-big-meadow.osm", "regression/real-data-WA-farmland.osm"})
+    void fixingWholeFile_isNotRefused(String file) {
+        DataSet data = JosmTestSetup.loadDataSet(file);
+        List<FixPlan> plans = MultipolygonAnalyzer.findFixableRelations(data);
+        assertFalse(plans.isEmpty());
+        MultipolygonFixer.fixRelations(plans);
+        UndoRedoHandler.getInstance().undo();
+        MultipolygonFixer.fixRelationsUntilConvergence(plans);
     }
 
     // ---- Random maps ----

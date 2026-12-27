@@ -212,10 +212,15 @@ class FixVerifier {
         return isSameArea(union(parts), expected);
     }
 
-    /** The relation's tags that describe the feature, leaving out test annotations. */
+    /**
+     * The relation's tags that describe the feature. Leaves out test annotations, and area=yes:
+     * the fixer adds that when it dissolves some relations, which would make their ways count
+     * towards other relations that had it all along.
+     */
     private static Map<String, String> tagsOf(Relation relation) {
         Map<String, String> tags = new HashMap<>(relation.getKeys());
         tags.remove("type");
+        tags.remove("area", "yes");
         tags.keySet().removeIf(key -> key.startsWith("_"));
         return tags;
     }
