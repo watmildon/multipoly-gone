@@ -88,13 +88,32 @@ What other tags should be used and what is a reasonable "offset" for each?
 | Priority | Source | Example | Width |
 |----------|--------|---------|-------|
 | 1 | OSM `width` tag | `width=40` | 40m |
-| 2 | OSM `lanes` tag | `lanes=2` | 2 x 3.5m = 7m |
-| 3 | Configured tag filters (defaults below) | `highway=primary` | 7m |
-| 4 | Hardcoded fallback | *(no tags match)* | 3.5m |
+| 2 | Typical width for the `highway` type and number of lanes | `highway=primary` + `lanes=2` | 8m |
+| 3 | OSM `lanes` tag, for other features | `railway=rail` + `lanes=2` | 2 x 3.5m = 7m |
+| 4 | Configured tag filters (defaults below) | `waterway=river` | 12m |
+| 5 | Hardcoded fallback | *(no tags match)* | 3.5m |
+
+If several ways form one line, the widest of them counts.
+
+### Typical Highway Widths
+
+Medians from real OSM data, taken from the [osm_guesstimator](https://github.com/PizzaTreeIsland/osm_guesstimator) project. These are the common types, in meters; other types such as links, cycleways and paths have their own values.
+
+| Tag | No `lanes` tag | 1 lane | 2 lanes | 4 lanes |
+|-----|------|------|------|------|
+| `highway=motorway` | 12 | 6 | 7.5 | 15 |
+| `highway=trunk` | 7 | 5.3 | 7.7 | 13.4 |
+| `highway=primary` | 7 | 5 | 8 | 14 |
+| `highway=secondary` | 6 | 5 | 8 | 14 |
+| `highway=tertiary` | 5.2 | 4 | 6 | 12 |
+| `highway=unclassified` | 4 | 3.5 | 5 | 12.2 |
+| `highway=residential` | 5 | 4 | 9.1 | 9 |
+| `highway=service` | 3 | 3 | 6 | 10 |
+| `highway=track` | 2.5 | 3 | 4 | – |
 
 ### Default Tag Filter Widths
 
-These all err on the side of being too small.
+The filters decide which features are used to break along. Their widths only apply to features without a typical width, so the widths of the highways listed here have no effect at the moment. They all err on the side of being too small.
 
 | Tag | Width (meters) |
 |-----|---------------|
