@@ -20,7 +20,8 @@ import org.openstreetmap.josm.data.osm.RelationMember;
 import org.openstreetmap.josm.data.osm.Way;
 import org.openstreetmap.josm.spi.preferences.Config;
 import org.locationtech.jts.geom.Coordinate;
-import org.locationtech.jts.geom.GeometryFactory;
+import org.locationtech.jts.geom.Location;
+import org.locationtech.jts.algorithm.RayCrossingCounter;
 import org.openstreetmap.josm.data.coor.EastNorth;
 import org.openstreetmap.josm.tools.Logging;
 
@@ -1865,7 +1866,7 @@ public class MultipolygonAnalyzer {
     }
 
     private static boolean isInsideRing(List<Node> nodes, WayChainBuilder.Ring ring) {
-        Set<Node> ringNodes = new HashSet<>(ring.getNodes());
+        Set<Node> ringNodes = ring.getNodeSet();
         for (Node testNode : nodes) {
             if (ringNodes.contains(testNode)) {
                 continue;
@@ -1876,18 +1877,24 @@ public class MultipolygonAnalyzer {
         return false;
     }
 
-    private static final GeometryFactory JTS_GF = new GeometryFactory();
-
     /**
      * JTS-based point-in-polygon test. Replacement for JOSM's Geometry.nodeInsidePolygon.
+     * A node exactly on the outline is not inside.
      */
     private static boolean nodeInsidePolygon(Node testNode, List<Node> polygonNodes) {
         EastNorth en = testNode.getEastNorth();
         if (en == null) return false;
-        org.locationtech.jts.geom.Point point = JTS_GF.createPoint(
-                new Coordinate(en.east(), en.north()));
-        org.locationtech.jts.geom.Polygon polygon = GeometryUtils.nodesToJtsPolygon(polygonNodes);
-        return polygon.contains(point);
+        // Counts crossings directly: building a polygon per test is slow for huge outers
+        RayCrossingCounter counter = new RayCrossingCounter(GeometryUtils.toCoord(en));
+        Coordinate previous = GeometryUtils.toCoord(
+            polygonNodes.get(polygonNodes.size() - 1).getEastNorth());
+        for (Node node : polygonNodes) {
+            Coordinate current = GeometryUtils.toCoord(node.getEastNorth());
+            counter.countSegment(previous, current);
+            if (counter.isOnSegment()) return false;
+            previous = current;
+        }
+        return counter.getLocation() == Location.INTERIOR;
     }
 
     static String getPrimaryTag(Relation relation) {

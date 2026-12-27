@@ -21,6 +21,7 @@ public class WayChainBuilder {
     public static class Ring {
         private final List<Node> nodes;
         private final List<Way> sourceWays;
+        private Set<Node> nodeSet;
 
         Ring(List<Node> nodes, List<Way> sourceWays) {
             this.nodes = nodes;
@@ -33,6 +34,14 @@ public class WayChainBuilder {
 
         public List<Way> getSourceWays() {
             return sourceWays;
+        }
+
+        /** The ring's nodes as a set, built once for repeated lookups. */
+        Set<Node> getNodeSet() {
+            if (nodeSet == null) {
+                nodeSet = new HashSet<>(nodes);
+            }
+            return nodeSet;
         }
 
         /** True if this ring is already a single closed way (no chaining needed). */
