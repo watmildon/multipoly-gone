@@ -2,6 +2,7 @@ package org.openstreetmap.josm.plugins.multipolygone;
 
 import static org.openstreetmap.josm.tools.I18n.tr;
 
+import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.event.ActionEvent;
@@ -22,8 +23,10 @@ import java.util.stream.Collectors;
 
 import javax.swing.AbstractAction;
 import javax.swing.BoxLayout;
+import javax.swing.DefaultComboBoxModel;
 import javax.swing.DefaultListCellRenderer;
 import javax.swing.DefaultListModel;
+import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JOptionPane;
@@ -74,6 +77,13 @@ public class MultipolyGoneDialog extends ToggleDialog
 
     private final DefaultListModel<FixPlan> listModel;
     private final JList<FixPlan> list;
+    /** Every plan found; the list shows those that match the filter. */
+    private List<FixPlan> allPlans = new ArrayList<>();
+
+    private final JComboBox<FilterChoice> filterCombo = new JComboBox<>();
+    private PlanFilter planFilter = PlanFilter.ALL;
+    /** Guard: the filter choices are being rebuilt, not picked by the user. */
+    private boolean updatingFilterChoices;
 
     private final JTabbedPane tabbedPane;
     private final DefaultMutableTreeNode skippedRoot;
@@ -121,20 +131,7 @@ public class MultipolyGoneDialog extends ToggleDialog
 
         list.addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting() && !updatingSelection) {
-                updatingSelection = true;
-                try {
-                    List<FixPlan> selected = list.getSelectedValuesList();
-                    DataSet ds = getDataSet();
-                    if (ds != null && !selected.isEmpty()) {
-                        List<OsmPrimitive> primitives = new ArrayList<>();
-                        for (FixPlan fr : selected) {
-                            primitives.add(fr.getRelation());
-                        }
-                        ds.setSelected(primitives);
-                    }
-                } finally {
-                    updatingSelection = false;
-                }
+                selectListedRelationsOnMap();
             }
         });
 
@@ -149,6 +146,22 @@ public class MultipolyGoneDialog extends ToggleDialog
                 }
             }
         });
+
+        filterCombo.setToolTipText(tr("Show only relations that need these changes. "
+            + "\"All Gone\" then fixes only those."));
+        // Long names must not keep the panel from being made narrow
+        filterCombo.setMinimumSize(new Dimension(0, filterCombo.getMinimumSize().height));
+        filterCombo.addActionListener(e -> {
+            FilterChoice choice = (FilterChoice) filterCombo.getSelectedItem();
+            if (!updatingFilterChoices && choice != null) {
+                planFilter = choice.filter();
+                showPlans();
+            }
+        });
+
+        JPanel simplifyPanel = new JPanel(new BorderLayout());
+        simplifyPanel.add(filterCombo, BorderLayout.NORTH);
+        simplifyPanel.add(new JScrollPane(list), BorderLayout.CENTER);
 
         // --- Skipped tree (Tab 2) ---
         skippedRoot = new DefaultMutableTreeNode("Skipped");
@@ -220,7 +233,7 @@ public class MultipolyGoneDialog extends ToggleDialog
 
         // --- Tabbed pane ---
         tabbedPane = new JTabbedPane();
-        tabbedPane.addTab(tr("Simplify"), new JScrollPane(list));
+        tabbedPane.addTab(tr("Simplify"), simplifyPanel);
         tabbedPane.addTab(tr("Break"), breakPanel);
         tabbedPane.addTab(tr("Unglue"), ungluePanel);
         tabbedPane.addTab(tr("Skipped"), new JScrollPane(skippedTree));
@@ -273,21 +286,74 @@ public class MultipolyGoneDialog extends ToggleDialog
         return editLayer != null ? editLayer.getDataSet() : null;
     }
 
+    private void selectListedRelationsOnMap() {
+        DataSet ds = getDataSet();
+        List<OsmPrimitive> relations = new ArrayList<>();
+        for (FixPlan plan : list.getSelectedValuesList()) {
+            relations.add(plan.getRelation());
+        }
+        if (ds == null || relations.isEmpty()) {
+            return;
+        }
+        updatingSelection = true;
+        try {
+            ds.setSelected(relations);
+        } finally {
+            updatingSelection = false;
+        }
+    }
+
+    /** An entry of the filter box. */
+    private record FilterChoice(PlanFilter filter, long count) {
+        @Override
+        public String toString() {
+            return filter.getLabel() + " (" + count + ")";
+        }
+    }
+
+    private void updateFilterChoices() {
+        DefaultComboBoxModel<FilterChoice> choices = new DefaultComboBoxModel<>();
+        for (PlanFilter filter : PlanFilter.choicesFor(allPlans, planFilter)) {
+            FilterChoice choice = new FilterChoice(filter, allPlans.stream().filter(filter).count());
+            choices.addElement(choice);
+            if (filter.equals(planFilter)) {
+                choices.setSelectedItem(choice);
+            }
+        }
+        updatingFilterChoices = true;
+        try {
+            filterCombo.setModel(choices);
+        } finally {
+            updatingFilterChoices = false;
+        }
+    }
+
+    /** Fills the list with the plans that match the filter. */
+    private void showPlans() {
+        listModel.clear();
+        for (FixPlan plan : allPlans) {
+            if (planFilter.test(plan)) {
+                listModel.addElement(plan);
+            }
+        }
+        updateTabTitles(allPlans.size(), currentSkipResults.size());
+        updateButtonState();
+    }
+
     public void refresh() {
         listModel.clear();
-        currentSkipResults.clear();
+        allPlans = new ArrayList<>();
+        currentSkipResults = new ArrayList<>();
         DataSet ds = getDataSet();
         if (ds == null) {
             setTitle(tr("Multipoly-Gone"));
-            updateTabTitles(0, 0);
-            updateButtonState();
+            updateFilterChoices();
+            showPlans();
             rebuildSkippedTree();
             return;
         }
         AnalysisResult result = MultipolygonAnalyzer.analyzeAll(ds, null);
-        for (FixPlan f : result.getFixPlans()) {
-            listModel.addElement(f);
-        }
+        allPlans = result.getFixPlans();
         currentSkipResults = result.getSkipResults();
 
         int fixCount = result.getFixPlans().size();
@@ -299,14 +365,16 @@ public class MultipolyGoneDialog extends ToggleDialog
         } else {
             setTitle(tr("Multipoly-Gone: {0} fixable, {1} skipped", fixCount, skipCount));
         }
-        updateTabTitles(fixCount, skipCount);
+        updateFilterChoices();
+        showPlans();
         rebuildSkippedTree();
-        updateButtonState();
     }
 
     private void updateTabTitles(int fixCount, int skipCount) {
         if (tabbedPane.getTabCount() >= 4) {
-            tabbedPane.setTitleAt(TAB_SIMPLIFY, tr("Simplify ({0})", fixCount));
+            tabbedPane.setTitleAt(TAB_SIMPLIFY, planFilter.equals(PlanFilter.ALL)
+                ? tr("Simplify ({0})", fixCount)
+                : tr("Simplify ({0} of {1})", listModel.size(), fixCount));
             tabbedPane.setTitleAt(TAB_SKIPPED, tr("Skipped ({0})", skipCount));
         }
     }
@@ -340,13 +408,14 @@ public class MultipolyGoneDialog extends ToggleDialog
             logPlans(selected);
             return;
         }
+        PlanFilter filter = planFilter; // may be changed during a download
         if (shouldDownloadBeforeFix(selected, () -> {
-            MultipolygonFixer.fixRelations(selected);
+            MultipolygonFixer.fixRelations(selected, filter);
             refresh();
         })) {
             return;
         }
-        MultipolygonFixer.fixRelations(selected);
+        MultipolygonFixer.fixRelations(selected, filter);
         refresh();
     }
 
@@ -369,14 +438,15 @@ public class MultipolyGoneDialog extends ToggleDialog
             return;
         }
 
+        PlanFilter filter = planFilter; // may be changed during a download
         if (shouldDownloadBeforeFix(all, () -> {
-            MultipolygonFixer.fixRelationsUntilConvergence(all);
+            MultipolygonFixer.fixRelationsUntilConvergence(all, filter);
             refresh();
         })) {
             return;
         }
 
-        MultipolygonFixer.fixRelationsUntilConvergence(all);
+        MultipolygonFixer.fixRelationsUntilConvergence(all, filter);
         refresh();
     }
 
@@ -885,7 +955,7 @@ public class MultipolyGoneDialog extends ToggleDialog
     public void preferenceChanged(org.openstreetmap.josm.spi.preferences.PreferenceChangeEvent e) {
         super.preferenceChanged(e);
         if (e.getKey().startsWith("multipolygone.")) {
-            if (!listModel.isEmpty() || e.getKey().equals(MultipolyGonePreferences.PREF_IGNORED_TAGS)) {
+            if (!allPlans.isEmpty() || e.getKey().equals(MultipolyGonePreferences.PREF_IGNORED_TAGS)) {
                 refresh();
             }
             // Re-run Break/Unglue analysis since tag filters may have changed

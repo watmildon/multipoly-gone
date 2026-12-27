@@ -21,10 +21,14 @@ Install through the standard JOSM plugin preferences:
 1. Open a data layer containing multipolygon or boundary relations
 2. Open the Multipoly-Gone panel (Ctrl+Alt+M, or Windows menu > Multipoly-Gone)
 3. Click **Refresh** to scan the current layer
-4. The **Fixable** tab shows relations that can be simplified, with a description of what will change
+4. The **Simplify** tab shows relations that can be simplified, with a description of what will change
 5. Select a relation and click **Gone** to fix it, or **All Gone** to fix everything
 
-Double-click a relation in the list to zoom to it. The **Skipped** tab shows relations that couldn't be "fixed" and why.
+Double-click a relation in the list to zoom to it.
+
+The box above the list shows only relations that need certain changes. For example, pick **Only chained or dissolved** and click **All Gone** to fix the straightforward ones, then review the rest one by one. While a filter is on, **All Gone** fixes only what is listed.
+
+The **Skipped** tab shows relations that couldn't be "fixed" and why.
 
 * **Open outer ways** that can be chained into a single closed way
 * **Standalone outer rings** with no inners that don't need a relation at all

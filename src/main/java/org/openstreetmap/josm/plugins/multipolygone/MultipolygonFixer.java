@@ -247,11 +247,19 @@ public class MultipolygonFixer {
     }
 
     public static void fixRelations(List<FixPlan> plans) {
+        fixRelations(plans, PlanFilter.ALL);
+    }
+
+    /**
+     * @param filter plans that no longer match it when they are re-analyzed are left out,
+     *     so nothing is done that the user has not seen in the filtered list
+     */
+    static void fixRelations(List<FixPlan> plans, PlanFilter filter) {
         if (plans.isEmpty()) {
             return;
         }
 
-        List<Command> allCommands = buildAndExecute(plans);
+        List<Command> allCommands = buildAndExecute(plans, filter);
         if (allCommands.isEmpty()) {
             return;
         }
@@ -270,8 +278,9 @@ public class MultipolygonFixer {
      * @throws IllegalStateException if the fixes would damage the data (issue #23). Nothing
      *     is left changed, and JOSM reports the error to the user.
      */
-    private static List<Command> buildAndExecute(List<FixPlan> plans) {
+    private static List<Command> buildAndExecute(List<FixPlan> plans, PlanFilter filter) {
         List<FixPlan> freshPlans = refreshPlans(plans);
+        freshPlans.removeIf(filter.negate());
         if (freshPlans.isEmpty()) {
             return List.of();
         }
@@ -301,6 +310,11 @@ public class MultipolygonFixer {
      * so that Ctrl+Z undoes the entire operation.
      */
     public static void fixRelationsUntilConvergence(List<FixPlan> initialPlans) {
+        fixRelationsUntilConvergence(initialPlans, PlanFilter.ALL);
+    }
+
+    /** @param filter applies to every pass, see {@link #fixRelations(List, PlanFilter)} */
+    static void fixRelationsUntilConvergence(List<FixPlan> initialPlans, PlanFilter filter) {
         if (initialPlans.isEmpty()) {
             return;
         }
@@ -313,7 +327,7 @@ public class MultipolygonFixer {
             // Runs the commands directly to mutate the DataSet (without UndoRedoHandler)
             List<Command> passCommands;
             try {
-                passCommands = buildAndExecute(currentPlans);
+                passCommands = buildAndExecute(currentPlans, filter);
             } catch (RuntimeException e) {
                 FixVerifier.undo(allCommands); // earlier passes too
                 throw e;
@@ -325,6 +339,7 @@ public class MultipolygonFixer {
 
             // Re-analyze for newly fixable relations
             List<FixPlan> newPlans = MultipolygonAnalyzer.findFixableRelations(ds);
+            newPlans.removeIf(filter.negate());
             if (newPlans.size() >= currentPlans.size()) {
                 Logging.warn("Multipoly-Gone: iteration did not reduce fixable count ({0} -> {1}), stopping",
                     currentPlans.size(), newPlans.size());
