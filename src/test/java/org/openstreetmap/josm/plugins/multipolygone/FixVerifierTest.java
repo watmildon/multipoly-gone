@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -487,38 +486,5 @@ class FixVerifierTest {
         MultipolygonFixer.fixRelations(plans);
         UndoRedoHandler.getInstance().undo();
         MultipolygonFixer.fixRelationsUntilConvergence(plans);
-    }
-
-    // ---- Random maps ----
-
-    /**
-     * Fixes random maps whose relations share edges, touch themselves and nest. Every fix is
-     * verified, so any damage throws. The seed in the message reproduces a failure.
-     */
-    @Test
-    void randomMaps_areNeverDamaged() {
-        int fixes = 0;
-        for (long seed = 0; seed < 1500; seed++) {
-            DataSet map = RandomMap.create(seed);
-            Map<Boolean, List<FixPlan>> plans = MultipolygonAnalyzer.findFixableRelations(map).stream()
-                .collect(Collectors.partitioningBy(p -> p.getRelation().getUniqueId() % 2 == 0));
-            try {
-                // One group at a time first, then everything: both ways of working in the panel
-                if (!plans.get(true).isEmpty()) {
-                    MultipolygonFixer.fixRelations(plans.get(true));
-                    fixes++;
-                }
-                List<FixPlan> rest = MultipolygonAnalyzer.findFixableRelations(map);
-                if (!rest.isEmpty()) {
-                    MultipolygonFixer.fixRelationsUntilConvergence(rest);
-                    fixes++;
-                }
-            } catch (RuntimeException e) {
-                throw new AssertionError("Seed " + seed + ": " + e.getMessage(), e);
-            }
-            assertEquals(Set.of(), strayWays(map), "Seed " + seed);
-            UndoRedoHandler.getInstance().clean();
-        }
-        assertTrue(fixes > 1000, "Maps should give the fixer plenty to do, got " + fixes);
     }
 }

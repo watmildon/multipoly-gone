@@ -4,11 +4,14 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
+import org.openstreetmap.josm.data.coor.EastNorth;
 import org.openstreetmap.josm.data.osm.Node;
 import org.openstreetmap.josm.data.osm.Way;
 
@@ -118,6 +121,32 @@ public class WayChainBuilder {
             }
         }
 
+        Optional<List<Ring>> chained = chain(openWays, trimmedNodes, endpointMap, Map.of());
+        if (chained.isPresent() && overlapAtJunctions(chained.get(), endpointMap)) {
+            // Rings that touch at two nodes can be joined up wrongly there, so that both of them
+            // cover the ground in between. Nothing but the geometry shows which ways belong together.
+            Optional<List<Ring>> byArea = chain(openWays, trimmedNodes, endpointMap,
+                pairAlongArea(openWays, trimmedNodes, endpointMap));
+            if (byArea.isPresent() && !overlapAtJunctions(byArea.get(), endpointMap) && byArea.get().stream()
+                    .allMatch(ring -> ring.getNodeSet().size() == ring.getNodes().size() - 1)) {
+                chained = byArea;
+            }
+        }
+        return chained.map(c -> {
+            rings.addAll(c);
+            return rings;
+        });
+    }
+
+    /**
+     * Joins open ways into rings.
+     *
+     * @param partners for the end of a way, the end to go on with. Where there is none it is the
+     *                 first way that is still free.
+     */
+    private static Optional<List<Ring>> chain(List<Way> openWays, Map<Way, List<Node>> trimmedNodes,
+            Map<Node, List<WayEndpoint>> endpointMap, Map<WayEndpoint, WayEndpoint> partners) {
+        List<Ring> rings = new ArrayList<>();
         // Traverse connected components
         Set<Way> usedWays = new HashSet<>();
         for (Way startWay : openWays) {
@@ -134,6 +163,7 @@ public class WayChainBuilder {
             ringNodes.addAll(startNodes);
             Node tail = startNodes.get(startNodes.size() - 1);
             Node startNode = startNodes.get(0);
+            WayEndpoint arrival = findEnd(endpointMap.get(tail), startWay, true);
 
             while (!tail.equals(startNode)) {
                 List<WayEndpoint> endpoints = endpointMap.get(tail);
@@ -141,9 +171,10 @@ public class WayChainBuilder {
                     return Optional.empty();
                 }
 
-                WayEndpoint next = null;
+                WayEndpoint next = partners.get(arrival);
+                if (next != null && usedWays.contains(next.way)) return Optional.empty();
                 for (WayEndpoint ep : endpoints) {
-                    if (!usedWays.contains(ep.way)) {
+                    if (next == null && !usedWays.contains(ep.way)) {
                         next = ep;
                         break;
                     }
@@ -167,6 +198,7 @@ public class WayChainBuilder {
                     }
                     tail = nextNodes.get(nextNodes.size() - 1);
                 }
+                arrival = findEnd(endpointMap.get(tail), next.way, !next.isLastNode);
             }
 
             // Verify closed
@@ -188,6 +220,81 @@ public class WayChainBuilder {
         }
 
         return Optional.of(rings);
+    }
+
+    private static WayEndpoint findEnd(List<WayEndpoint> ends, Way way, boolean isLastNode) {
+        return ends.stream().filter(e -> e.way == way && e.isLastNode == isLastNode).findFirst().orElse(null);
+    }
+
+    /** Returns true if two rings that meet at several junctions cover some of the same ground. */
+    private static boolean overlapAtJunctions(List<Ring> rings, Map<Node, List<WayEndpoint>> endpointMap) {
+        Map<Way, Ring> ringOf = new HashMap<>();
+        rings.forEach(ring -> ring.getSourceWays().forEach(way -> ringOf.put(way, ring)));
+        Map<Set<Ring>, Integer> meetings = new HashMap<>();
+        for (List<WayEndpoint> ends : endpointMap.values()) {
+            if (ends.size() < 4) continue;
+            List<Ring> here = ends.stream().map(e -> ringOf.get(e.way)).distinct().collect(Collectors.toList());
+            for (int i = 0; i < here.size(); i++) {
+                for (int j = 0; j < i; j++) {
+                    meetings.merge(Set.of(here.get(i), here.get(j)), 1, Integer::sum);
+                }
+            }
+        }
+        return meetings.entrySet().stream().filter(e -> e.getValue() > 1).anyMatch(e -> {
+            Iterator<Ring> pair = e.getKey().iterator();
+            return FixVerifier.overlap(pair.next().getNodes(), pair.next().getNodes());
+        });
+    }
+
+    /**
+     * For each junction, pairs the ends that have area between them. The area is what the ways
+     * enclose by the even-odd rule, so every second gap between the ends is area.
+     */
+    private static Map<WayEndpoint, WayEndpoint> pairAlongArea(List<Way> openWays,
+            Map<Way, List<Node>> trimmedNodes, Map<Node, List<WayEndpoint>> endpointMap) {
+        Map<WayEndpoint, WayEndpoint> partners = new HashMap<>();
+        endpointMap.forEach((node, ends) -> {
+            if (ends.size() < 4) return;
+            EastNorth at = node.getEastNorth();
+            Map<WayEndpoint, Double> angles = new HashMap<>();
+            double shortest = Double.POSITIVE_INFINITY;
+            for (WayEndpoint end : ends) {
+                List<Node> nodes = getEffectiveNodes(end.way, trimmedNodes);
+                EastNorth next = nodes.get(end.isLastNode ? nodes.size() - 2 : 1).getEastNorth();
+                angles.put(end, Math.atan2(next.north() - at.north(), next.east() - at.east()));
+                shortest = Math.min(shortest, at.distance(next));
+            }
+            List<WayEndpoint> around = new ArrayList<>(ends);
+            around.sort(Comparator.comparingDouble(angles::get));
+            // A point just beside the junction, between the first two ends
+            double middle = (angles.get(around.get(0)) + angles.get(around.get(1))) / 2;
+            double x = at.east() + Math.cos(middle) * shortest * 1e-4;
+            double y = at.north() + Math.sin(middle) * shortest * 1e-4;
+            int first = isEnclosed(x, y, openWays, trimmedNodes) ? 0 : 1;
+            for (int i = first; i < around.size() + first; i += 2) {
+                WayEndpoint a = around.get(i);
+                WayEndpoint b = around.get((i + 1) % around.size());
+                partners.put(a, b);
+                partners.put(b, a);
+            }
+        });
+        return partners;
+    }
+
+    private static boolean isEnclosed(double x, double y, List<Way> ways, Map<Way, List<Node>> trimmedNodes) {
+        boolean enclosed = false;
+        for (Way way : ways) {
+            List<Node> nodes = getEffectiveNodes(way, trimmedNodes);
+            for (int i = 1; i < nodes.size(); i++) {
+                EastNorth a = nodes.get(i - 1).getEastNorth();
+                EastNorth b = nodes.get(i).getEastNorth();
+                if ((a.north() > y) != (b.north() > y)
+                        && x < a.east() + (y - a.north()) / (b.north() - a.north()) * (b.east() - a.east())) {
+                    enclosed = !enclosed;
+                }
+            }
+        }
+        return enclosed;
     }
 
     public static Optional<List<Node>> buildChain(List<Way> ways) {

@@ -65,6 +65,8 @@ class FixVerifier {
     /** Tags of the fixed relations, with the ground they covered before the fix. */
     private final Map<Map<String, String>, Coverage> coverageBefore = new LinkedHashMap<>();
     private final Map<Map<String, String>, List<Long>> relationIds = new HashMap<>();
+    /** Ways without a line and relations without members, which were like that already. */
+    private final Set<OsmPrimitive> emptyBefore = new HashSet<>();
 
     /**
      * @param plans    the fixes about to be made
@@ -89,6 +91,9 @@ class FixVerifier {
                     if (referrer instanceof Way w && w.isClosed()) scope.add(w);
                 }
             }
+        }
+        for (OsmPrimitive p : scope) {
+            if (isEmpty(p)) emptyBefore.add(p);
         }
         Set<String> insignificant = new HashSet<>(MultipolygonFixer.getInsignificantTagsForMultipolygon());
         insignificant.addAll(MultipolygonFixer.getInsignificantTagsForBoundary());
@@ -167,7 +172,7 @@ class FixVerifier {
         }
         for (OsmPrimitive p : touched) {
             if (p instanceof Way w) {
-                if (w.getNodesCount() < 2) {
+                if (isEmpty(w) && !emptyBefore.contains(w)) {
                     problems.add("way " + w.getUniqueId() + " would have fewer than 2 nodes");
                 }
                 for (Node n : w.getNodes()) {
@@ -176,10 +181,14 @@ class FixVerifier {
                             + n.getUniqueId());
                     }
                 }
-            } else if (p instanceof Relation r && r.isEmpty()) {
+            } else if (p instanceof Relation r && isEmpty(r) && !emptyBefore.contains(r)) {
                 problems.add("relation " + r.getUniqueId() + " would have no members");
             }
         }
+    }
+
+    private static boolean isEmpty(OsmPrimitive p) {
+        return p instanceof Way w ? w.getNodesCount() < 2 : p instanceof Relation r && r.isEmpty();
     }
 
     // ---- Coverage ----
@@ -206,6 +215,14 @@ class FixVerifier {
     /** Returns true if two rings have ground in common, not just an edge. */
     static boolean overlap(List<Node> a, List<Node> b) {
         return !isSameArea(overlay(ringArea(a), ringArea(b), OverlayNG.INTERSECTION), GF.createPolygon());
+    }
+
+    /** Returns true if two rings have ground in common, and each has some that the other has not. */
+    static boolean cross(List<Node> a, List<Node> b) {
+        Geometry areaA = ringArea(a);
+        Geometry areaB = ringArea(b);
+        Geometry common = overlay(areaA, areaB, OverlayNG.INTERSECTION);
+        return !isSameArea(common, GF.createPolygon()) && !isSameArea(common, areaA) && !isSameArea(common, areaB);
     }
 
     /** Returns true if the closed ways together cover exactly the area inside the ring. */
@@ -258,8 +275,9 @@ class FixVerifier {
 
     /** The area of each outer ring without its holes, or null if the relation has no well-defined shape. */
     private static List<Geometry> relationAreas(Relation relation) {
-        List<Way> outers = new ArrayList<>();
-        List<Way> inners = new ArrayList<>();
+        // Sets, because listing a way twice does not make its area any larger
+        Set<Way> outers = new LinkedHashSet<>();
+        Set<Way> inners = new LinkedHashSet<>();
         for (RelationMember m : relation.getMembers()) {
             if (!m.isWay()) continue;
             Way w = m.getWay();
@@ -270,16 +288,15 @@ class FixVerifier {
                 inners.add(w);
             }
         }
-        Optional<List<WayChainBuilder.Ring>> outerRings = buildRings(outers);
+        Optional<List<WayChainBuilder.Ring>> outerRings = buildRings(List.copyOf(outers));
         if (outerRings.isEmpty()) return null;
         Map<WayChainBuilder.Ring, List<Geometry>> holes = new HashMap<>();
         if (!inners.isEmpty()) {
-            Optional<List<WayChainBuilder.Ring>> innerRings = buildRings(inners);
+            Optional<List<WayChainBuilder.Ring>> innerRings = buildRings(List.copyOf(inners));
             if (innerRings.isEmpty()) return null;
             for (WayChainBuilder.Ring inner : innerRings.get()) {
-                WayChainBuilder.Ring outer =
-                    MultipolygonAnalyzer.findContainingRing(inner.getNodes(), outerRings.get());
-                if (outer != null) {
+                for (WayChainBuilder.Ring outer
+                        : MultipolygonAnalyzer.findOutersWithHole(inner.getNodes(), outerRings.get())) {
                     holes.computeIfAbsent(outer, k -> new ArrayList<>()).add(ringArea(inner.getNodes()));
                 }
             }

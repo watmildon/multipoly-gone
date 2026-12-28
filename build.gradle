@@ -56,6 +56,12 @@ test {
     if (project.hasProperty('updateBreakData')) {
         systemProperty 'updateBreakData', 'true'
     }
+    // FuzzTest looks for problems for as long as you like with -PfuzzMinutes=30
+    ['fuzzMinutes', 'fuzzSeed'].each { name ->
+        if (project.hasProperty(name)) {
+            systemProperty name, project.property(name)
+        }
+    }
     testLogging {
         showStandardStreams = true
     }

@@ -7,6 +7,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -75,13 +76,14 @@ public class MultipolygonFixer {
             return new ConsolidationTarget(existingMatch, toCleanup);
         }
 
-        // Check if any source way has significant tags; if so, reuse an untagged source way
+        // Check if any source way has significant tags; if so, reuse the longest untagged source way
         boolean anyTagged = false;
         Way reusableWay = null;
         for (Way src : sourceWays) {
             if (hasSignificantTags(src, insignificantTags)) {
                 anyTagged = true;
-            } else if (reusableWay == null && !isSharedWithOtherRelation(src, relation)
+            } else if ((reusableWay == null || src.getNodesCount() > reusableWay.getNodesCount())
+                    && !isSharedWithOtherRelation(src, relation)
                     && !sharedWays.relyingOnShape.contains(src)) {
                 reusableWay = src;
             }
@@ -220,32 +222,6 @@ public class MultipolygonFixer {
         commands.add(new AddCommand(ds, newWay));
     }
 
-    /**
-     * Schedules nodes for deferred cleanup. Nodes from {@code sourceWays} that are not
-     * referenced by the merged ways and not used by any non-cleanup way are added to
-     * {@code nodesToCleanup}.
-     */
-    private static void scheduleNodeCleanup(Set<Node> mergedNodes,
-            List<Way> sourceWays, Set<Way> waysToCleanup, Set<Node> nodesToCleanup) {
-        Set<Node> sourceNodes = new HashSet<>();
-        for (Way w : sourceWays) {
-            sourceNodes.addAll(w.getNodes());
-        }
-        for (Node node : sourceNodes) {
-            if (!mergedNodes.contains(node)) {
-                // Fail-closed: if we don't know all the node's referrers, don't delete it.
-                if (!node.isReferrersDownloaded()) {
-                    continue;
-                }
-                boolean usedElsewhere = node.getReferrers().stream()
-                    .anyMatch(r -> r instanceof Way w && !waysToCleanup.contains(w));
-                if (!usedElsewhere) {
-                    nodesToCleanup.add(node);
-                }
-            }
-        }
-    }
-
     public static void fixRelations(List<FixPlan> plans) {
         fixRelations(plans, PlanFilter.ALL);
     }
@@ -336,6 +312,7 @@ public class MultipolygonFixer {
         DataSet ds = initialPlans.get(0).getRelation().getDataSet();
         List<Command> allCommands = new ArrayList<>();
         List<FixPlan> currentPlans = initialPlans;
+        Set<Set<String>> seen = new HashSet<>(Set.of(describe(initialPlans)));
 
         for (int iteration = 0; iteration < MAX_ITERATIONS && !currentPlans.isEmpty(); iteration++) {
             // Runs the commands directly to mutate the DataSet (without UndoRedoHandler)
@@ -354,9 +331,11 @@ public class MultipolygonFixer {
             // Re-analyze for newly fixable relations
             List<FixPlan> newPlans = MultipolygonAnalyzer.findFixableRelations(ds);
             newPlans.removeIf(plan -> !filter.test(plan) || parentsAreUnknown(plan));
-            if (newPlans.size() >= currentPlans.size()) {
-                Logging.warn("Multipoly-Gone: iteration did not reduce fixable count ({0} -> {1}), stopping",
-                    currentPlans.size(), newPlans.size());
+            // As long as something else is left to do than before, the next pass has a point
+            boolean isNew = seen.add(describe(newPlans));
+            if (newPlans.size() >= currentPlans.size() && !isNew) {
+                Logging.warn("Multipoly-Gone: iteration changed nothing about the {0} fixable relations, stopping",
+                    newPlans.size());
                 break;
             }
             currentPlans = newPlans;
@@ -373,6 +352,11 @@ public class MultipolygonFixer {
         Command cmd = SequenceCommand.wrapIfNeeded(
             tr("Fix multipolygon/boundary relation(s)"), allCommands);
         UndoRedoHandler.getInstance().add(cmd);
+    }
+
+    private static Set<String> describe(List<FixPlan> plans) {
+        return plans.stream().map(plan -> plan.getRelation().getUniqueId() + " " + plan.getDescription())
+            .collect(Collectors.toSet());
     }
 
     /**
@@ -441,10 +425,10 @@ public class MultipolygonFixer {
             .map(FixPlan::getRelation)
             .collect(Collectors.toSet());
 
+        DataSet ds = freshPlans.get(0).getRelation().getDataSet();
         List<Command> allCommands = new ArrayList<>();
         Set<Way> waysToCleanup = new HashSet<>();
         Set<Way> waysRetainedByPlans = new HashSet<>();
-        Set<Node> nodesToCleanup = new HashSet<>();
         // Track {source-way-set} → consolidated-way across all plans so that when
         // multiple relations reference the exact same set of ways, consolidation is shared
         Map<Set<Way>, Way> globalConsolidations = new HashMap<>();
@@ -464,7 +448,7 @@ public class MultipolygonFixer {
             Set<String> insignificantTags = plan.isBoundary()
                 ? boundaryInsignificantTags : mpInsignificantTags;
             List<Command> planCommands = buildCommandsForPlan(plan, waysToCleanup, waysRetainedByPlans,
-                nodesToCleanup, globalConsolidations, insignificantTags, taggedWays, sharedWays);
+                globalConsolidations, insignificantTags, taggedWays, sharedWays);
             for (Command cmd : planCommands) {
                 if (cmd instanceof AddCommand) {
                     for (OsmPrimitive added : cmd.getParticipatingPrimitives()) {
@@ -475,9 +459,7 @@ public class MultipolygonFixer {
             allCommands.addAll(planCommands);
         }
 
-        // Cleanup pass: delete unused source ways first, then unused nodes.
-        // Order matters for undo: on undo (reverse), nodes are restored before ways,
-        // so ways can safely reference those nodes during Way.load().
+        // Cleanup pass: delete unused source ways.
         // Use the union of both tag sets — ways only enter waysToCleanup if the plan
         // that added them already deemed them cleanup-worthy using the correct per-type set.
         Set<String> unionInsignificantTags = new HashSet<>();
@@ -497,31 +479,47 @@ public class MultipolygonFixer {
 
         dropUnusedNewWays(allCommands);
 
-        // Delete orphaned nodes after ways, so undo restores nodes before ways.
-        // Re-check each node: only delete if it has no tags of its own, is in no relation,
-        // and all its referrer ways are being deleted.
-        // The earlier check (during plan building) may have used stale cross-plan state.
-        // Fail-closed: skip if referrer info is incomplete.
-        // The ways being added or reshaped are not among the node's referrers yet.
-        for (Command cmd : allCommands) {
-            if (cmd instanceof AddCommand) {
-                for (OsmPrimitive added : cmd.getParticipatingPrimitives()) {
-                    if (added instanceof Way w) w.getNodes().forEach(nodesToCleanup::remove);
-                }
-            } else if (cmd instanceof ChangeCommand change && change.getNewOsmPrimitive() instanceof Way w) {
-                w.getNodes().forEach(nodesToCleanup::remove);
-            }
-        }
-        for (Node node : nodesToCleanup) {
-            if (!node.isDeleted() && node.isReferrersDownloaded()
-                    && !hasSignificantTags(node, unionInsignificantTags)
-                    && waysAlreadyDeleted.containsAll(node.getReferrers())) {
-                allCommands.add(new DeleteCommand(node));
-            }
-        }
+        // A plan can change a way in one step and then do away with it in the next
+        allCommands.removeIf(cmd -> cmd instanceof ChangeCommand change
+            && waysAlreadyDeleted.stream().anyMatch(way ->
+                way.getPrimitiveId().equals(change.getNewOsmPrimitive().getPrimitiveId())));
+        deleteUnusedNodes(ds, allCommands, waysAlreadyDeleted, unionInsignificantTags);
 
         HistoryKeeper.reuseDeletedWays(allCommands, newWaysMadeFor);
         return allCommands;
+    }
+
+    /**
+     * Deletes the nodes that no way uses any more, and does not add new ones that none will use.
+     * A node stays if it has tags of its own, if anything else uses it, or if that is not known.
+     * Goes after the commands for the ways, so that undo brings back the nodes before the ways.
+     */
+    private static void deleteUnusedNodes(DataSet ds, List<Command> commands, Set<Way> deletedWays,
+            Set<String> insignificantTags) {
+        Set<Node> needed = new HashSet<>();
+        Set<OsmPrimitive> losingNodes = new LinkedHashSet<>(deletedWays);
+        for (Command cmd : commands) {
+            if (cmd instanceof AddCommand) {
+                for (OsmPrimitive added : cmd.getParticipatingPrimitives()) {
+                    if (added instanceof Way w) needed.addAll(w.getNodes());
+                }
+            } else if (cmd instanceof ChangeCommand change && change.getNewOsmPrimitive() instanceof Way w) {
+                needed.addAll(w.getNodes());
+                losingNodes.add(ds.getPrimitiveById(w.getPrimitiveId()));
+            }
+        }
+        commands.removeIf(cmd -> cmd instanceof AddCommand && cmd.getParticipatingPrimitives().stream()
+            .allMatch(p -> p instanceof Node && !needed.contains(p)));
+
+        Set<Node> candidates = new LinkedHashSet<>();
+        losingNodes.forEach(way -> candidates.addAll(((Way) way).getNodes()));
+        for (Node node : candidates) {
+            if (!needed.contains(node) && node.isReferrersDownloaded()
+                    && !hasSignificantTags(node, insignificantTags)
+                    && losingNodes.containsAll(node.getReferrers())) {
+                commands.add(new DeleteCommand(node));
+            }
+        }
     }
 
     /**
@@ -545,7 +543,7 @@ public class MultipolygonFixer {
     }
 
     private static List<Command> buildCommandsForPlan(FixPlan plan, Set<Way> waysToCleanup,
-            Set<Way> waysRetainedByPlans, Set<Node> nodesToCleanup,
+            Set<Way> waysRetainedByPlans,
             Map<Set<Way>, Way> globalConsolidations, Set<String> insignificantTags,
             Map<Way, Map<String, String>> taggedWays, SharedWays sharedWays) {
         List<Command> commands = new ArrayList<>();
@@ -639,12 +637,6 @@ public class MultipolygonFixer {
                         for (Way src : allSourceWays) {
                             memberReplacements.put(src, ct.targetWay);
                         }
-
-                        // Twin-edge elimination strands the interior nodes of the eliminated
-                        // shared edge — they were on the boundary of two rings, now on neither.
-                        // Schedule them for cleanup if nothing else references them.
-                        scheduleNodeCleanup(new HashSet<>(mergedRing.getNodes()),
-                            allSourceWays, waysToCleanup, nodesToCleanup);
                     }
                 }
 
@@ -689,24 +681,18 @@ public class MultipolygonFixer {
                             commands.add(new AddCommand(ds, newNode));
                         }
                     }
-                    // Collect all nodes referenced by the new merged ways
-                    Set<Node> mergedNodes = new HashSet<>();
                     for (List<Node> wayNodes : op.getMergedWays()) {
                         Way newWay = new Way();
                         newWay.setNodes(wayNodes);
                         newWay.setKeys(tags);
                         commands.add(new AddCommand(ds, newWay));
-                        mergedNodes.addAll(wayNodes);
                     }
                     // Collect source ways from relation members for cleanup
-                    List<Way> sourceWays = new ArrayList<>();
                     for (RelationMember member : relation.getMembers()) {
                         if (member.isWay() && !membersToRemove.contains(member.getWay())) {
                             waysToCleanup.add(member.getWay());
-                            sourceWays.add(member.getWay());
                         }
                     }
-                    scheduleNodeCleanup(mergedNodes, sourceWays, waysToCleanup, nodesToCleanup);
                     commands.add(new DeleteCommand(relation));
                     relationDeleted = true;
                 }
@@ -714,7 +700,7 @@ public class MultipolygonFixer {
                 case SPLIT_RELATION -> {
                     relationDeleted = buildCommandsForSplit(op, relation, ds, tags,
                         insignificantTags, commands, waysToCleanup, waysRetainedByPlans,
-                        nodesToCleanup, taggedWays, sharedWays, survivors);
+                        taggedWays, sharedWays, survivors);
                     splitHandled = true;
                 }
 
@@ -841,7 +827,7 @@ public class MultipolygonFixer {
     private static boolean buildCommandsForSplit(FixOp op, Relation relation, DataSet ds,
             Map<String, String> tags, Set<String> insignificantTags,
             List<Command> commands, Set<Way> waysToCleanup,
-            Set<Way> waysRetainedByPlans, Set<Node> nodesToCleanup,
+            Set<Way> waysRetainedByPlans,
             Map<Way, Map<String, String>> taggedWays, SharedWays sharedWays, Map<Way, Way> survivors) {
         Set<Way> waysToRemoveFromRelation = new HashSet<>();
         Map<Way, Way> splitReplacements = new HashMap<>();
@@ -888,11 +874,6 @@ public class MultipolygonFixer {
                                 splitReplacements.put(src, ct.targetWay);
                                 compReplacements.put(src, ct.targetWay);
                             }
-
-                            // Twin-edge elimination strands nodes interior to the eliminated
-                            // shared edge — they were on the boundary of two rings, now on neither.
-                            scheduleNodeCleanup(new HashSet<>(mergedRing.getNodes()),
-                                allSrcWays, waysToCleanup, nodesToCleanup);
                         }
                     }
                     case DECOMPOSE_SELF_INTERSECTIONS -> {
@@ -949,22 +930,16 @@ public class MultipolygonFixer {
                                 commands.add(new AddCommand(ds, newNode));
                             }
                         }
-                        Set<Node> mergedNodesComp = new HashSet<>();
                         for (List<Node> wayNodes : subOp.getMergedWays()) {
                             Way newWay = new Way();
                             newWay.setNodes(wayNodes);
                             newWay.setKeys(tags);
                             commands.add(new AddCommand(ds, newWay));
-                            mergedNodesComp.addAll(wayNodes);
                         }
                         waysToRemoveFromRelation.addAll(comp.getOuterWays());
                         waysToRemoveFromRelation.addAll(comp.getInnerWays());
-                        List<Way> compSourceWays = new ArrayList<>();
-                        compSourceWays.addAll(comp.getOuterWays());
-                        compSourceWays.addAll(comp.getInnerWays());
-                        waysToCleanup.addAll(compSourceWays);
-                        scheduleNodeCleanup(mergedNodesComp, compSourceWays,
-                            waysToCleanup, nodesToCleanup);
+                        waysToCleanup.addAll(comp.getOuterWays());
+                        waysToCleanup.addAll(comp.getInnerWays());
                     }
                     default -> { }
                 }

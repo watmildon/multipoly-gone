@@ -116,7 +116,10 @@ class SelfIntersectionDecomposer {
             if (subRingNodeLists != null && subRingNodeLists.size() > 1) {
                 List<WayChainBuilder.Ring> subRings = new ArrayList<>();
                 for (List<Node> subNodes : subRingNodeLists) {
-                    subRings.add(new WayChainBuilder.Ring(subNodes, ring.getSourceWays()));
+                    WayChainBuilder.Ring sub = new WayChainBuilder.Ring(subNodes, ring.getSourceWays());
+                    // With several crossings, a loop can come back to one of them
+                    DecomposedRing further = decomposeAtRepeatedNodes(sub);
+                    subRings.addAll(further != null ? further.getSubRings() : List.of(sub));
                 }
                 return new DecomposedRing(ring, subRings, newNodes);
             }

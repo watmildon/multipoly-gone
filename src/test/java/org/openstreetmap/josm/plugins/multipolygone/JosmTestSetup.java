@@ -1,10 +1,19 @@
 package org.openstreetmap.josm.plugins.multipolygone;
 
 import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.extension.BeforeAllCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
+import org.openstreetmap.josm.data.osm.AbstractPrimitive;
 import org.openstreetmap.josm.data.osm.DataSet;
+import org.openstreetmap.josm.data.osm.Node;
+import org.openstreetmap.josm.data.osm.OsmPrimitive;
+import org.openstreetmap.josm.data.osm.Relation;
+import org.openstreetmap.josm.data.osm.UniqueIdGenerator;
+import org.openstreetmap.josm.data.osm.Way;
 import org.openstreetmap.josm.data.projection.ProjectionRegistry;
 import org.openstreetmap.josm.data.projection.Projections;
 import org.openstreetmap.josm.io.IllegalDataException;
@@ -62,6 +71,22 @@ public class JosmTestSetup implements BeforeAllCallback {
             return ds;
         } catch (IllegalDataException | java.io.IOException e) {
             throw new RuntimeException("Failed to load test data: " + resourceName, e);
+        }
+    }
+
+    /**
+     * Lets JOSM number new objects from the start again. The numbers decide the order in which
+     * hash sets are walked, so a test that must be repeatable needs the same ones every time.
+     */
+    static void restartNewIds() {
+        try {
+            Field counter = UniqueIdGenerator.class.getDeclaredField("idCounter");
+            counter.setAccessible(true);
+            for (OsmPrimitive p : List.of(new Node(), new Way(), new Relation())) {
+                ((AtomicLong) counter.get(((AbstractPrimitive) p).getIdGenerator())).set(0);
+            }
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("JOSM numbers its new objects differently now", e);
         }
     }
 

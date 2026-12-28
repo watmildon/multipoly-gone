@@ -26,7 +26,8 @@ import org.openstreetmap.josm.data.osm.Way;
  *
  * <p>The result is the same as without this step, apart from the IDs. Only ways that the fix has
  * already found safe to delete are reused, so nothing else can depend on them. A way only turns
- * into part of a relation that it already belongs to, so its history stays with its feature.
+ * into part of a relation that it already belongs to, and never from a hole into an outline or
+ * the other way round, so its history stays with its feature.
  */
 final class HistoryKeeper {
 
@@ -40,13 +41,16 @@ final class HistoryKeeper {
         List<Way> added = new ArrayList<>();
         Set<Way> deleted = new HashSet<>();
         Set<PrimitiveId> changed = new HashSet<>();
+        Set<OsmPrimitive> newInners = new HashSet<>();
         for (Command cmd : commands) {
             if (cmd instanceof ChangeCommand change) {
                 // Does not list its object as a participant until it has been executed
                 changed.add(change.getNewOsmPrimitive().getPrimitiveId());
+                addInners(change.getNewOsmPrimitive(), newInners);
                 continue;
             }
             for (OsmPrimitive primitive : cmd.getParticipatingPrimitives()) {
+                if (cmd instanceof AddCommand) addInners(primitive, newInners);
                 if (cmd instanceof AddCommand && primitive instanceof Way way) {
                     added.add(way);
                 } else if (cmd instanceof DeleteCommand && primitive instanceof Way way && !way.isNew()) {
@@ -60,7 +64,7 @@ final class HistoryKeeper {
 
         Map<Way, Way> oldByNew = new HashMap<>();
         Set<Way> reused = new HashSet<>();
-        for (Match match : findMatches(deleted, added, madeFor)) {
+        for (Match match : findMatches(deleted, added, madeFor, newInners)) {
             if (!oldByNew.containsKey(match.added) && reused.add(match.old)) {
                 oldByNew.put(match.added, match.old);
             }
@@ -71,7 +75,8 @@ final class HistoryKeeper {
     }
 
     /** Best matches first: the old way that makes up most of the new one, then the oldest. */
-    private static List<Match> findMatches(Set<Way> deleted, List<Way> added, Map<Way, Relation> madeFor) {
+    private static List<Match> findMatches(Set<Way> deleted, List<Way> added, Map<Way, Relation> madeFor,
+            Set<OsmPrimitive> newInners) {
         Map<Set<Node>, List<Way>> addedBySegment = new HashMap<>();
         for (Way way : added) {
             segments(way).forEach(s -> addedBySegment.computeIfAbsent(s, k -> new ArrayList<>()).add(way));
@@ -84,7 +89,8 @@ final class HistoryKeeper {
                 addedBySegment.getOrDefault(segment, List.of()).forEach(w -> shared.merge(w, 1, Integer::sum));
             }
             shared.forEach((way, count) -> {
-                if (count * 2 >= segments.size() && old.getReferrers().contains(madeFor.get(way))) {
+                if (count * 2 >= segments.size()
+                        && isMember(old, madeFor.get(way), newInners.contains(way))) {
                     matches.add(new Match(old, way, count));
                 }
             });
@@ -93,6 +99,18 @@ final class HistoryKeeper {
             .thenComparingLong(m -> m.old.getUniqueId())
             .thenComparingInt(m -> added.indexOf(m.added)));
         return matches;
+    }
+
+    private static void addInners(OsmPrimitive primitive, Set<OsmPrimitive> inners) {
+        if (primitive instanceof Relation relation) {
+            relation.getMembers().stream().filter(m -> "inner".equals(m.getRole()))
+                .forEach(m -> inners.add(m.getMember()));
+        }
+    }
+
+    private static boolean isMember(Way way, Relation relation, boolean asInner) {
+        return relation.getMembers().stream()
+            .anyMatch(m -> m.getMember() == way && "inner".equals(m.getRole()) == asInner);
     }
 
     private static Set<Set<Node>> segments(Way way) {
