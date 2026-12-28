@@ -73,7 +73,7 @@ enum SkipReason {
     BOUNDARY_SHARES_WAYS("Shares ways with another boundary",
         "Neighbouring boundaries are meant to share ways \u2014 no action needed"),
     IDENTITY_PROTECTED_NO_OPS("Identity-protected relation with no consolidation ops",
-        "Relation has multiple disjoint outers but identity tags prevent splitting"),
+        "It would become several ways, but a name or similar tag makes it one feature"),
     INNER_WAYS_CANT_FORM_RINGS("Inner ways cannot form closed rings",
         "Check inner way connectivity"),
     INNER_RING_TOO_LARGE("Inner ring would exceed 2000 nodes",

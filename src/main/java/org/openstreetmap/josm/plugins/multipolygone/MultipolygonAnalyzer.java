@@ -80,6 +80,19 @@ public class MultipolygonAnalyzer {
         return hasTagMatching(relation, getIdentityTagPatterns());
     }
 
+    /** Tags about the mapping. They mark a relation that someone looks after, but say nothing about the feature. */
+    private static final Set<String> MAPPER_NOTES = Set.of("note", "description", "fixme");
+
+    /**
+     * Returns true if the tags make this one single feature, such as a name does. It must not become
+     * several ways, each with that name. A mapper's note is no reason for that.
+     */
+    private static boolean isSingleFeature(Relation relation) {
+        Set<String> patterns = getIdentityTagPatterns();
+        patterns.removeAll(MAPPER_NOTES);
+        return hasTagMatching(relation, patterns);
+    }
+
     /** True if the user asked for relations like this one to be left alone (issue #30). */
     private static boolean isIgnored(Relation relation, Set<String> ignoredPatterns) {
         return !ignoredPatterns.isEmpty() && hasTagMatching(relation, ignoredPatterns);
@@ -1391,11 +1404,13 @@ public class MultipolygonAnalyzer {
         }
 
         // Analyze what remains after extraction
+        boolean keptWhole = false;
         if (retained.size() == 1 && retainedInners.size() == 1 && !parentProtected
                 && !usesSharedBoundaryWay(retained.get(0), relation)
                 && !usesSharedBoundaryWay(retainedInners.get(0), relation)) {
             TouchingInnerMerger.MergeResult mergeResult = TouchingInnerMerger.tryTouchingInnerMerge(retained.get(0), retainedInners.get(0).getNodes());
-            if (mergeResult != null) {
+            keptWhole = mergeResult != null && mergeResult.mergedWays.size() > 1 && isSingleFeature(relation);
+            if (mergeResult != null && !keptWhole) {
                 for (List<Node> way : mergeResult.mergedWays) {
                     if (way.size() - 1 > MAX_WAY_NODES) {
                         if (ops.isEmpty()) {
@@ -1416,14 +1431,16 @@ public class MultipolygonAnalyzer {
                     null, null, String.join(", ", descParts));
             }
 
-            // Inner doesn't touch outer — relation must be kept with this outer+inner pair
+            // Inner doesn't touch outer, or cuts a single feature into pieces — relation must be
+            // kept with this outer+inner pair
         }
 
         // Component survives with remaining members
         if (ops.isEmpty()) {
             if (skipOut != null) {
                 skipOut[0] = innerAcrossOuters
-                    ? SkipReason.INNER_ACROSS_OUTERS : SkipReason.NO_OPERATIONS_APPLICABLE;
+                    ? SkipReason.INNER_ACROSS_OUTERS
+                    : keptWhole ? SkipReason.IDENTITY_PROTECTED_NO_OPS : SkipReason.NO_OPERATIONS_APPLICABLE;
             }
             return null;
         }
