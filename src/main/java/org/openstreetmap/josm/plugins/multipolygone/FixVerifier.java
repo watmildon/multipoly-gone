@@ -16,10 +16,8 @@ import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.GeometryFactory;
 import org.locationtech.jts.geom.LineString;
-import org.locationtech.jts.geom.Location;
-import org.locationtech.jts.geom.Point;
 import org.locationtech.jts.geom.Polygon;
-import org.locationtech.jts.algorithm.RayCrossingCounter;
+import org.locationtech.jts.algorithm.Orientation;
 import org.locationtech.jts.operation.overlayng.OverlayNG;
 import org.locationtech.jts.operation.overlayng.OverlayNGRobust;
 import org.locationtech.jts.operation.polygonize.Polygonizer;
@@ -340,6 +338,7 @@ class FixVerifier {
      */
     private static Geometry ringArea(List<Node> nodes) {
         Coordinate[] coords = GeometryUtils.nodesToClosedCoords(nodes);
+        if (coords.length < 4) return GF.createPolygon();
         Polygon polygon = GF.createPolygon(coords);
         if (polygon.isValid()) return polygon;
 
@@ -348,12 +347,28 @@ class FixVerifier {
         polygonizer.add(OverlayNGRobust.union(line));
         List<Geometry> inside = new ArrayList<>();
         for (Object face : polygonizer.getPolygons()) {
-            Point p = ((Polygon) face).getInteriorPoint();
-            if (RayCrossingCounter.locatePointInRing(p.getCoordinate(), coords) == Location.INTERIOR) {
+            if (isInside(((Polygon) face).getInteriorPoint().getCoordinate(), coords)) {
                 inside.add((Polygon) face);
             }
         }
         return union(inside);
+    }
+
+    /**
+     * Even-odd rule. The point may be on a part of the ring that runs there and back: such a part
+     * counts twice or not at all. (RayCrossingCounter only says that the point is on the ring.)
+     */
+    private static boolean isInside(Coordinate p, Coordinate[] ring) {
+        boolean inside = false;
+        for (int i = 1; i < ring.length; i++) {
+            boolean up = ring[i - 1].y < ring[i].y;
+            Coordinate low = up ? ring[i - 1] : ring[i];
+            Coordinate high = up ? ring[i] : ring[i - 1];
+            if (low.y <= p.y && p.y < high.y && Orientation.index(low, high, p) == Orientation.LEFT) {
+                inside = !inside;
+            }
+        }
+        return inside;
     }
 
     private static Geometry union(List<Geometry> parts) {

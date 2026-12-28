@@ -27,6 +27,7 @@ import org.openstreetmap.josm.data.osm.Way;
 import org.openstreetmap.josm.spi.preferences.Config;
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Location;
+import org.locationtech.jts.geom.TopologyException;
 import org.locationtech.jts.algorithm.RayCrossingCounter;
 import org.openstreetmap.josm.data.coor.EastNorth;
 import org.openstreetmap.josm.tools.Logging;
@@ -388,6 +389,16 @@ public class MultipolygonAnalyzer {
     }
 
     private static AnalyzeOutcome analyze(Relation relation, Random rng) {
+        try {
+            return analyzeOrFail(relation, rng);
+        } catch (TopologyException e) {
+            // JTS cannot work out some outlines that cross themselves
+            Logging.warn("Multipoly-Gone: relation {0} cannot be analyzed: {1}", relation.getUniqueId(), e.getMessage());
+            return AnalyzeOutcome.skip(relation, SkipReason.NO_OPERATIONS_APPLICABLE, null);
+        }
+    }
+
+    private static AnalyzeOutcome analyzeOrFail(Relation relation, Random rng) {
         boolean isBoundary = "boundary".equals(relation.get("type"));
 
         // Skip relations with incomplete members — we can't see all geometry
@@ -665,13 +676,29 @@ public class MultipolygonAnalyzer {
             }
         }
 
-        // If several parts need the same hole, do what is possible without splitting
         List<List<Way>> allInnerComps = new ArrayList<>(outerCompInners);
         allInnerComps.addAll(innerOnlyComponents);
-        boolean acrossOuters = allInnerComps.stream()
-            .flatMap(inners -> WayChainBuilder.buildRingsPartial(inners).getRings().stream())
+        List<WayChainBuilder.PartialRingsResult> allInnerRings = allInnerComps.stream()
+            .map(WayChainBuilder::buildRingsPartial).collect(Collectors.toList());
+
+        // An outer inside another one is probably a hole with the wrong role, as in analyzeComponent
+        if (unbuildableComps.isEmpty()
+                && allInnerRings.stream().allMatch(inners -> inners.getLeftoverWays().isEmpty())
+                && hasInvalidNestedOuters(List.copyOf(ringToComp.keySet()),
+                    allInnerRings.stream().flatMap(inners -> inners.getRings().stream()).collect(Collectors.toList()))) {
+            return AnalyzeOutcome.skip(relation, SkipReason.NESTED_OUTER_RINGS, null);
+        }
+
+        // If several parts need the same hole, or it is not clear which one a hole that touches one
+        // belongs to, do what is possible without splitting
+        boolean inseparable = allInnerRings.stream()
+            .flatMap(inners -> inners.getRings().stream())
             .anyMatch(inner -> isAcrossOuters(inner, ringToComp.keySet()));
-        if (acrossOuters) {
+        for (int c = 0; c < outerComponents.size(); c++) {
+            inseparable |= outerRingsPerComp.get(c) != null && allInnerRings.get(c).getRings().stream()
+                .anyMatch(inner -> findOutersWithHole(inner.getNodes(), ringToComp.keySet()).isEmpty());
+        }
+        if (inseparable) {
             SkipReason[] skipOut = new SkipReason[1];
             FixPlan plan = analyzeSingleRelation(relation,
                 outerComponents.stream().flatMap(List::stream).collect(Collectors.toList()),
@@ -680,6 +707,18 @@ public class MultipolygonAnalyzer {
             if (plan != null) return AnalyzeOutcome.fix(plan);
             return AnalyzeOutcome.skip(relation,
                 skipOut[0] != null ? skipOut[0] : SkipReason.INNER_ACROSS_OUTERS, null);
+        }
+
+        // An inner can touch one outer and be a hole in another. It has to go with the latter.
+        for (int c = 0; c < outerComponents.size(); c++) {
+            for (WayChainBuilder.Ring inner : allInnerRings.get(c).getRings()) {
+                for (WayChainBuilder.Ring outer : findOutersWithHole(inner.getNodes(), ringToComp.keySet())) {
+                    if (ringToComp.get(outer) != c) {
+                        outerCompInners.get(c).removeAll(inner.getSourceWays());
+                        outerCompInners.get(ringToComp.get(outer)).addAll(inner.getSourceWays());
+                    }
+                }
+            }
         }
 
         // An inner in no outer stays a member of the original relation. That is only possible
@@ -2015,9 +2054,10 @@ public class MultipolygonAnalyzer {
         WayChainBuilder.Ring innermost = null;
         double innermostArea = Double.POSITIVE_INFINITY;
         for (WayChainBuilder.Ring ring : outerRings) {
-            boolean inside = ring.getNodeSet().containsAll(innerNodes)
+            int location = locateInRing(innerNodes, ring);
+            boolean inside = location == Location.BOUNDARY
                 ? FixVerifier.overlap(ring.getNodes(), innerNodes) // no node of its own to test
-                : isInsideRing(innerNodes, ring);
+                : location == Location.INTERIOR;
             if (!inside) continue;
             double area = Math.abs(GeometryUtils.computeSignedArea(ring.getNodes()));
             if (area < innermostArea) {
@@ -2074,20 +2114,8 @@ public class MultipolygonAnalyzer {
             return false;
         }
         for (int i = 0; i < outerRings.size(); i++) {
-            WayChainBuilder.Ring candidate = outerRings.get(i);
             for (int j = 0; j < outerRings.size(); j++) {
-                if (i == j) continue;
-                WayChainBuilder.Ring container = outerRings.get(j);
-                Set<Node> containerNodes = new HashSet<>(container.getNodes());
-                for (Node testNode : candidate.getNodes()) {
-                    if (containerNodes.contains(testNode)) {
-                        continue;
-                    }
-                    if (nodeInsidePolygon(testNode, container.getNodes())) {
-                        return true;
-                    }
-                    break;
-                }
+                if (i != j && isRingInsideRing(outerRings.get(i), outerRings.get(j))) return true;
             }
         }
         return false;
@@ -2140,28 +2168,27 @@ public class MultipolygonAnalyzer {
      * Tests using the first node of A that is not on B's boundary.
      */
     private static boolean isRingInsideRing(WayChainBuilder.Ring a, WayChainBuilder.Ring b) {
-        return isInsideRing(a.getNodes(), b);
+        return locateInRing(a.getNodes(), b) == Location.INTERIOR;
     }
 
-    private static boolean isInsideRing(List<Node> nodes, WayChainBuilder.Ring ring) {
+    /** Returns the {@link Location} of the first node that is not on the ring, or BOUNDARY if all of them are. */
+    private static int locateInRing(List<Node> nodes, WayChainBuilder.Ring ring) {
         Set<Node> ringNodes = ring.getNodeSet();
         for (Node testNode : nodes) {
             if (ringNodes.contains(testNode)) {
                 continue;
             }
-            return nodeInsidePolygon(testNode, ring.getNodes());
+            // Can also be on the ring without being part of it, between two of its nodes
+            int location = locateInPolygon(testNode, ring.getNodes());
+            if (location != Location.BOUNDARY) return location;
         }
-        // Every node is shared with the ring — treat as not inside
-        return false;
+        return Location.BOUNDARY;
     }
 
-    /**
-     * JTS-based point-in-polygon test. Replacement for JOSM's Geometry.nodeInsidePolygon.
-     * A node exactly on the outline is not inside.
-     */
-    private static boolean nodeInsidePolygon(Node testNode, List<Node> polygonNodes) {
+    /** JTS-based point-in-polygon test. Replacement for JOSM's Geometry.nodeInsidePolygon. */
+    private static int locateInPolygon(Node testNode, List<Node> polygonNodes) {
         EastNorth en = testNode.getEastNorth();
-        if (en == null) return false;
+        if (en == null) return Location.EXTERIOR;
         // Counts crossings directly: building a polygon per test is slow for huge outers
         RayCrossingCounter counter = new RayCrossingCounter(GeometryUtils.toCoord(en));
         Coordinate previous = GeometryUtils.toCoord(
@@ -2169,10 +2196,10 @@ public class MultipolygonAnalyzer {
         for (Node node : polygonNodes) {
             Coordinate current = GeometryUtils.toCoord(node.getEastNorth());
             counter.countSegment(previous, current);
-            if (counter.isOnSegment()) return false;
+            if (counter.isOnSegment()) return Location.BOUNDARY;
             previous = current;
         }
-        return counter.getLocation() == Location.INTERIOR;
+        return counter.getLocation();
     }
 
     static String getPrimaryTag(Relation relation) {

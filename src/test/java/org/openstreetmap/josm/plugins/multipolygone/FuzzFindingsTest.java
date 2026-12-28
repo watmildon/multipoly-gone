@@ -321,4 +321,40 @@ class FuzzFindingsTest {
         assertTrue(tiny.isDeleted());
         assertEquals(List.of(longest), woods());
     }
+
+    // ---- Holes and parts of a relation that is split ----
+
+    /** The hole lies in the western outer. It touches the eastern one, on the edge between the two. */
+    @Test
+    void holeThatTouchesAnotherOuter_staysInItsOwn() {
+        wood("outer", way("0,0 0,2 2,2 2,0 0,0"), "outer", way("1,2 0,3 2,3 1,2"), "inner", way("1,2 1.5,1 0.5,1 1,2"));
+        allGone();
+        assertEquals(1, woods().size(), "Only the eastern outer has no hole");
+    }
+
+    /** The two ways without a role are a hole too. They became an area of their own, along with the hole that touches it. */
+    @Test
+    void holeWithoutRoleInPieces_isLeftAlone() {
+        Relation r = wood("outer", way("0,0 0,4 4,4"), "outer", way("4,4 4,0 0,0"),
+            "", way("1,1 1,2 2,2"), "", way("2,2 2,1 1,1"), "inner", way("2,2 2,3 3,3 3,2 2,2"));
+        assertSkipped(r, SkipReason.NESTED_OUTER_RINGS);
+    }
+
+    // ---- Shapes that are hard to measure ----
+
+    /** The hole has a spike (from 4,1 to 2,2 and back). It was taken to have no area, and left without a trace. */
+    @Test
+    void holeWithASpike_isNotLost() {
+        wood("outer", way("1,1 1,2 1,3 1,4 2,4 3,4 4,4 4,3 4,2 4,1 3,1 2,1 1,1"),
+            "inner", way("2,2 4,1 2,3 1,2 1,1 4,1 2,2", "natural", "water"), "inner", way("1,4 2,3 1,4"));
+        allGone();
+    }
+
+    @Test
+    void outlineThatCannotBeMeasured_doesNotStopTheRest() {
+        wood("outer", way("4,4 0,4 2,1 0,4 2,2 1,0 4,0 4,4"));
+        Relation fine = wood("outer", way("10,0 10,1 11,1"), "outer", way("11,1 11,0 10,0"));
+        MultipolygonFixer.fixRelationsUntilConvergence(MultipolygonAnalyzer.findFixableRelations(ds));
+        assertTrue(fine.isDeleted());
+    }
 }
