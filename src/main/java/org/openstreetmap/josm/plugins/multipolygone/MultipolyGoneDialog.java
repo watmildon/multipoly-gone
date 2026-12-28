@@ -1,6 +1,7 @@
 package org.openstreetmap.josm.plugins.multipolygone;
 
 import static org.openstreetmap.josm.tools.I18n.tr;
+import static org.openstreetmap.josm.tools.I18n.trn;
 
 import java.awt.BorderLayout;
 import java.awt.Component;
@@ -59,6 +60,7 @@ import org.openstreetmap.josm.data.osm.RelationMember;
 import org.openstreetmap.josm.data.osm.Way;
 import org.openstreetmap.josm.data.osm.event.SelectionEventManager;
 import org.openstreetmap.josm.gui.MainApplication;
+import org.openstreetmap.josm.gui.Notification;
 import org.openstreetmap.josm.gui.SideButton;
 import org.openstreetmap.josm.gui.dialogs.ToggleDialog;
 import org.openstreetmap.josm.gui.io.DownloadPrimitivesTask;
@@ -78,6 +80,8 @@ public class MultipolyGoneDialog extends ToggleDialog
     private static final int TAB_BREAK = 1;
     private static final int TAB_UNGLUE = 2;
     private static final int TAB_SKIPPED = 3;
+    /** The most relations to name in a message */
+    private static final int MAX_NAMED = 5;
 
     private final DefaultListModel<FixPlan> listModel;
     private final JList<FixPlan> list;
@@ -488,13 +492,27 @@ public class MultipolyGoneDialog extends ToggleDialog
         }
         PlanFilter filter = planFilter; // may be changed during a download
         if (shouldDownloadBeforeFix(selected, () -> {
-            MultipolygonFixer.fixRelations(selected, filter);
+            tellWhatWasLeftAlone(MultipolygonFixer.fixRelations(selected, filter));
             refresh();
         })) {
             return;
         }
-        MultipolygonFixer.fixRelations(selected, filter);
+        tellWhatWasLeftAlone(MultipolygonFixer.fixRelations(selected, filter));
         refresh();
+    }
+
+    /** The other relations have been fixed. These stay in the list. */
+    private static void tellWhatWasLeftAlone(Map<Relation, String> leftAlone) {
+        if (leftAlone.isEmpty()) return;
+        String ids = leftAlone.keySet().stream().limit(MAX_NAMED).map(r -> String.valueOf(r.getUniqueId()))
+            .collect(Collectors.joining(", ")) + (leftAlone.size() > MAX_NAMED ? ", ..." : "");
+        new Notification(trn(
+            "Multipoly-Gone left {0} relation alone, because the fix would have damaged data: {1}",
+            "Multipoly-Gone left {0} relations alone, because the fix would have damaged data: {1}",
+            leftAlone.size(), leftAlone.size(), ids))
+            .setIcon(JOptionPane.WARNING_MESSAGE)
+            .setDuration(Notification.TIME_LONG)
+            .show();
     }
 
     private void fixAll() {
@@ -518,13 +536,13 @@ public class MultipolyGoneDialog extends ToggleDialog
 
         PlanFilter filter = planFilter; // may be changed during a download
         if (shouldDownloadBeforeFix(all, () -> {
-            MultipolygonFixer.fixRelationsUntilConvergence(all, filter);
+            tellWhatWasLeftAlone(MultipolygonFixer.fixRelationsUntilConvergence(all, filter));
             refresh();
         })) {
             return;
         }
 
-        MultipolygonFixer.fixRelationsUntilConvergence(all, filter);
+        tellWhatWasLeftAlone(MultipolygonFixer.fixRelationsUntilConvergence(all, filter));
         refresh();
     }
 

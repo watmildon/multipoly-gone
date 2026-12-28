@@ -65,6 +65,8 @@ class FixVerifier {
     /** Tags of the fixed relations, with the ground they covered before the fix. */
     private final Map<Map<String, String>, Coverage> coverageBefore = new LinkedHashMap<>();
     private final Map<Map<String, String>, List<Long>> relationIds = new HashMap<>();
+    /** The fixed relations that the problems are about, as far as that is known. */
+    private final Set<Long> suspects = new HashSet<>();
     /** Ways without a line and relations without members, which were like that already. */
     private final Set<OsmPrimitive> emptyBefore = new HashSet<>();
 
@@ -140,7 +142,9 @@ class FixVerifier {
 
         for (Map.Entry<Map<String, String>, Coverage> entry : coverageBefore.entrySet()) {
             Coverage coverageNow = coverageOf(entry.getKey(), after);
+            int problemsBefore = problems.size();
             if (coverageNow == null) {
+                suspects.addAll(relationIds.get(entry.getKey()));
                 problems.add(String.format("relations with %s would no longer have a proper outline (relations %s)",
                     entry.getKey(), relationIds.get(entry.getKey())));
                 continue;
@@ -156,8 +160,14 @@ class FixVerifier {
                 problems.add(String.format("some of the area covered by %s would be mapped twice (relations %s)",
                     entry.getKey(), relationIds.get(entry.getKey())));
             }
+            if (problems.size() > problemsBefore) suspects.addAll(relationIds.get(entry.getKey()));
         }
         return problems;
+    }
+
+    /** IDs of the relations that {@link #findProblems} found something wrong with. Can be empty even so. */
+    Set<Long> getSuspects() {
+        return suspects;
     }
 
     private void findDanglingReferences(Set<OsmPrimitive> touched, List<String> problems) {

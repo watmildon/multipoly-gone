@@ -2,11 +2,14 @@ package org.openstreetmap.josm.plugins.multipolygone;
 
 import static org.openstreetmap.josm.tools.I18n.tr;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +37,8 @@ import org.openstreetmap.josm.tools.Logging;
 public class MultipolygonFixer {
 
     private static final int MAX_ITERATIONS = 10;
+    /** Tries at finding relations that cannot be fixed together. After that, the ones not yet cleared are left alone. */
+    private static final int MAX_ATTEMPTS = 100;
 
     /**
      * Result of selecting or creating a target way for ring consolidation.
@@ -222,22 +227,20 @@ public class MultipolygonFixer {
         commands.add(new AddCommand(ds, newWay));
     }
 
-    public static void fixRelations(List<FixPlan> plans) {
-        fixRelations(plans, PlanFilter.ALL);
+    public static Map<Relation, String> fixRelations(List<FixPlan> plans) {
+        return fixRelations(plans, PlanFilter.ALL);
     }
 
     /**
      * @param filter plans that no longer match it when they are re-analyzed are left out,
      *     so nothing is done that the user has not seen in the filtered list
+     * @return the relations left alone because fixing them would have damaged data, and what was wrong
      */
-    static void fixRelations(List<FixPlan> plans, PlanFilter filter) {
-        if (plans.isEmpty()) {
-            return;
-        }
-
-        List<Command> allCommands = buildAndExecute(plans, filter);
+    static Map<Relation, String> fixRelations(List<FixPlan> plans, PlanFilter filter) {
+        Map<Relation, String> leftAlone = new LinkedHashMap<>();
+        List<Command> allCommands = buildAndExecute(plans, filter, leftAlone);
         if (allCommands.isEmpty()) {
-            return;
+            return leftAlone;
         }
         FixVerifier.undo(allCommands); // UndoRedoHandler runs them again as one step
 
@@ -245,6 +248,7 @@ public class MultipolygonFixer {
         Command cmd = SequenceCommand.wrapIfNeeded(
             tr("Fix multipolygon/boundary relation(s)"), allCommands);
         UndoRedoHandler.getInstance().add(cmd);
+        return leftAlone;
     }
 
     /**
@@ -262,36 +266,122 @@ public class MultipolygonFixer {
     }
 
     /**
-     * Runs one pass of fixes and checks the result, leaving the commands executed.
+     * Runs one pass of fixes and checks the result, leaving the commands executed. If the result
+     * is not sound, looks for the relations that cause it and fixes only the others.
      *
+     * @param leftAlone relations not to touch. The ones found to cause damage are added.
      * @return the executed commands
-     * @throws IllegalStateException if the fixes would damage the data (issue #23). Nothing
-     *     is left changed, and JOSM reports the error to the user.
      */
-    private static List<Command> buildAndExecute(List<FixPlan> plans, PlanFilter filter) {
-        List<FixPlan> freshPlans = refreshPlans(plans);
-        freshPlans.removeIf(plan -> !filter.test(plan) || parentsAreUnknown(plan));
-        if (freshPlans.isEmpty()) {
-            return List.of();
+    private static List<Command> buildAndExecute(List<FixPlan> plans, PlanFilter filter,
+            Map<Relation, String> leftAlone) {
+        List<FixPlan> wanted = plans.stream()
+            .filter(plan -> !leftAlone.containsKey(plan.getRelation())).collect(Collectors.toList());
+        Attempt attempt = tryToFix(wanted, filter);
+        if (attempt.problem == null) {
+            return attempt.commands;
         }
-        List<Command> commands = buildAllCommands(freshPlans);
-        FixVerifier verifier = new FixVerifier(
-            freshPlans.get(0).getRelation().getDataSet(), freshPlans, commands);
-        FixVerifier.execute(commands);
-        List<String> problems;
-        try {
-            problems = verifier.findProblems();
-        } catch (RuntimeException e) {
-            FixVerifier.undo(commands);
-            throw e;
+
+        Logging.warn("Multipoly-Gone: a fix would have damaged data, looking for the relation. {0}", attempt.problem);
+        // Nearly always it is one that fails on its own too. Trying them one by one takes about as
+        // long as trying all of them together.
+        for (FixPlan plan : attempt.selectSuspects(wanted, true)) {
+            Attempt alone = tryToFix(List.of(plan), filter);
+            if (alone.problem == null) {
+                FixVerifier.undo(alone.commands);
+            } else {
+                leaveAlone(plan, alone.problem, leftAlone);
+            }
         }
-        if (!problems.isEmpty()) {
-            FixVerifier.undo(commands);
+        wanted.removeIf(plan -> leftAlone.containsKey(plan.getRelation()));
+        attempt = tryToFix(wanted, filter);
+        return attempt.problem == null ? attempt.commands : fixWhatGoesTogether(wanted, attempt, filter, leftAlone);
+    }
+
+    /**
+     * Fixes as many relations as possible of some that are sound each on its own, but not together.
+     *
+     * @param failed what came of trying them all
+     */
+    private static List<Command> fixWhatGoesTogether(List<FixPlan> plans, Attempt failed, PlanFilter filter,
+            Map<Relation, String> leftAlone) {
+        List<FixPlan> sound = new ArrayList<>();
+        Deque<List<FixPlan>> toTry = new ArrayDeque<>(
+            List.of(failed.selectSuspects(plans, false), failed.selectSuspects(plans, true)));
+        for (int attempts = 1; !toTry.isEmpty(); attempts++) {
+            List<FixPlan> part = toTry.poll();
+            if (part.isEmpty()) continue;
+            List<FixPlan> together = new ArrayList<>(sound);
+            together.addAll(part);
+            Attempt attempt = tryToFix(together, filter);
+            if (attempt.problem == null) {
+                FixVerifier.undo(attempt.commands);
+                sound = together;
+            } else if (part.size() > 1 && attempts < MAX_ATTEMPTS) {
+                toTry.push(part.subList(part.size() / 2, part.size()));
+                toTry.push(part.subList(0, part.size() / 2));
+            } else {
+                part.forEach(plan -> leaveAlone(plan, attempt.problem, leftAlone));
+            }
+        }
+
+        Attempt attempt = tryToFix(sound, filter);
+        if (attempt.problem != null) {
             throw new IllegalStateException(
-                "Multipoly-Gone stopped a fix that would have damaged data. Nothing was changed. "
-                + String.join("; ", problems));
+                "Multipoly-Gone stopped a fix that would have damaged data. Nothing was changed. " + attempt.problem);
         }
-        return commands;
+        return attempt.commands;
+    }
+
+    private static void leaveAlone(FixPlan plan, String problem, Map<Relation, String> leftAlone) {
+        leftAlone.put(plan.getRelation(), problem);
+        Logging.warn("Multipoly-Gone: relation {0} left alone. {1}", plan.getRelation().getUniqueId(), problem);
+    }
+
+    /**
+     * What came of trying to fix some relations.
+     *
+     * @param commands the commands, which have been executed if there is no problem
+     * @param problem  what is wrong with the result, or null. Everything has been undone in that case.
+     * @param suspects IDs of the relations that the problem is about, if known
+     */
+    private record Attempt(List<Command> commands, String problem, Set<Long> suspects) {
+
+        /** Returns the plans that the problem could be about (all of them if not known), or the others. */
+        List<FixPlan> selectSuspects(List<FixPlan> plans, boolean suspect) {
+            return plans.stream()
+                .filter(plan -> suspect == (suspects.isEmpty() || suspects.contains(plan.getRelation().getUniqueId())))
+                .collect(Collectors.toList());
+        }
+    }
+
+    private static Attempt tryToFix(List<FixPlan> plans, PlanFilter filter) {
+        try {
+            // Every time anew, because the plans contain new nodes that belong to the commands
+            List<FixPlan> freshPlans = refreshPlans(plans);
+            freshPlans.removeIf(plan -> !filter.test(plan) || parentsAreUnknown(plan));
+            if (freshPlans.isEmpty()) {
+                return new Attempt(List.of(), null, Set.of());
+            }
+            List<Command> commands = buildAllCommands(freshPlans);
+            FixVerifier verifier = new FixVerifier(
+                freshPlans.get(0).getRelation().getDataSet(), freshPlans, commands);
+            FixVerifier.execute(commands);
+            List<String> problems;
+            try {
+                problems = verifier.findProblems();
+            } catch (RuntimeException e) {
+                FixVerifier.undo(commands);
+                throw e;
+            }
+            if (problems.isEmpty()) {
+                return new Attempt(commands, null, Set.of());
+            }
+            FixVerifier.undo(commands);
+            return new Attempt(List.of(), String.join("; ", problems), verifier.getSuspects());
+        } catch (RuntimeException e) {
+            Logging.error(e);
+            return new Attempt(List.of(), e.toString(), Set.of());
+        }
     }
 
     /**
@@ -299,14 +389,18 @@ public class MultipolygonFixer {
      * and repeats until convergence. All changes are wrapped in a single SequenceCommand
      * so that Ctrl+Z undoes the entire operation.
      */
-    public static void fixRelationsUntilConvergence(List<FixPlan> initialPlans) {
-        fixRelationsUntilConvergence(initialPlans, PlanFilter.ALL);
+    public static Map<Relation, String> fixRelationsUntilConvergence(List<FixPlan> initialPlans) {
+        return fixRelationsUntilConvergence(initialPlans, PlanFilter.ALL);
     }
 
-    /** @param filter applies to every pass, see {@link #fixRelations(List, PlanFilter)} */
-    static void fixRelationsUntilConvergence(List<FixPlan> initialPlans, PlanFilter filter) {
+    /**
+     * @param filter applies to every pass, see {@link #fixRelations(List, PlanFilter)}
+     * @return the relations left alone, see there. Earlier passes may have changed them.
+     */
+    static Map<Relation, String> fixRelationsUntilConvergence(List<FixPlan> initialPlans, PlanFilter filter) {
+        Map<Relation, String> leftAlone = new LinkedHashMap<>();
         if (initialPlans.isEmpty()) {
-            return;
+            return leftAlone;
         }
 
         DataSet ds = initialPlans.get(0).getRelation().getDataSet();
@@ -318,7 +412,7 @@ public class MultipolygonFixer {
             // Runs the commands directly to mutate the DataSet (without UndoRedoHandler)
             List<Command> passCommands;
             try {
-                passCommands = buildAndExecute(currentPlans, filter);
+                passCommands = buildAndExecute(currentPlans, filter, leftAlone);
             } catch (RuntimeException e) {
                 FixVerifier.undo(allCommands); // earlier passes too
                 throw e;
@@ -330,7 +424,8 @@ public class MultipolygonFixer {
 
             // Re-analyze for newly fixable relations
             List<FixPlan> newPlans = MultipolygonAnalyzer.findFixableRelations(ds);
-            newPlans.removeIf(plan -> !filter.test(plan) || parentsAreUnknown(plan));
+            newPlans.removeIf(plan -> leftAlone.containsKey(plan.getRelation())
+                || !filter.test(plan) || parentsAreUnknown(plan));
             // As long as something else is left to do than before, the next pass has a point
             boolean isNew = seen.add(describe(newPlans));
             if (newPlans.size() >= currentPlans.size() && !isNew) {
@@ -342,7 +437,7 @@ public class MultipolygonFixer {
         }
 
         if (allCommands.isEmpty()) {
-            return;
+            return leftAlone;
         }
 
         // Undo all commands to restore original DataSet state
@@ -352,6 +447,7 @@ public class MultipolygonFixer {
         Command cmd = SequenceCommand.wrapIfNeeded(
             tr("Fix multipolygon/boundary relation(s)"), allCommands);
         UndoRedoHandler.getInstance().add(cmd);
+        return leftAlone;
     }
 
     private static Set<String> describe(List<FixPlan> plans) {

@@ -6,9 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.LongFunction;
 import java.util.logging.Level;
@@ -22,6 +24,7 @@ import org.openstreetmap.josm.data.UndoRedoHandler;
 import org.openstreetmap.josm.data.osm.DataSet;
 import org.openstreetmap.josm.data.osm.Node;
 import org.openstreetmap.josm.data.osm.OsmPrimitive;
+import org.openstreetmap.josm.data.osm.Relation;
 import org.openstreetmap.josm.tools.Logging;
 
 /**
@@ -122,6 +125,7 @@ class FuzzTest {
     private void fix(DataSet map, Random random, String where) {
         UndoRedoHandler undoRedo = UndoRedoHandler.getInstance();
         boolean everything = false;
+        Set<Relation> leftAloneAtLast = new HashSet<>();
         for (int step = 0; step < 3 && !everything; step++) {
             undoRedo.clean();
             MapSnapshot before = new MapSnapshot(map);
@@ -129,13 +133,19 @@ class FuzzTest {
             if (plans.isEmpty()) return;
             plans.sort(Comparator.comparingLong(plan -> plan.getRelation().getUniqueId()));
             everything = step == 2 || random.nextBoolean();
+            Map<Relation, String> leftAlone;
             if (everything) {
-                MultipolygonFixer.fixRelationsUntilConvergence(plans);
+                leftAlone = MultipolygonFixer.fixRelationsUntilConvergence(plans);
             } else {
                 Collections.shuffle(plans, random);
-                MultipolygonFixer.fixRelations(plans.subList(0, 1 + random.nextInt(plans.size())));
+                leftAlone = MultipolygonFixer.fixRelations(plans.subList(0, 1 + random.nextInt(plans.size())));
             }
             fixes++;
+            // No harm done, but the plan was wrong
+            leftAlone.forEach((relation, problem) ->
+                report("left alone, because the fix would have damaged data", where + ": " + problem));
+            leftAloneAtLast.clear();
+            leftAloneAtLast.addAll(leftAlone.keySet());
 
             List<String> damage = before.findDamage();
             for (String kind : MapSnapshot.kinds(damage)) {
@@ -151,7 +161,8 @@ class FuzzTest {
             }
         }
         List<FixPlan> left = MultipolygonAnalyzer.findFixableRelations(map);
-        left.removeIf(plan -> plan.needsKnownParents() && !plan.getRelation().isReferrersDownloaded());
+        left.removeIf(plan -> leftAloneAtLast.contains(plan.getRelation())
+            || plan.needsKnownParents() && !plan.getRelation().isReferrersDownloaded());
         if (!left.isEmpty()) {
             report("All Gone leaves something to fix", where + ": " + left.get(0).getDescription());
         }
