@@ -12,8 +12,6 @@ import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.LineString;
 import org.locationtech.jts.geom.Polygon;
-import org.locationtech.jts.operation.buffer.BufferOp;
-import org.locationtech.jts.operation.buffer.BufferParameters;
 import org.locationtech.jts.operation.union.CascadedPolygonUnion;
 import org.openstreetmap.josm.data.coor.EastNorth;
 import org.openstreetmap.josm.data.osm.DataSet;
@@ -225,12 +223,8 @@ class PolygonUngluer {
             double halfWidth = PolygonBreaker.metersToProjectionUnits(
                 corridor.getWidthMeters() / 2.0, centroidLat);
 
-            BufferParameters params = new BufferParameters();
-            params.setEndCapStyle(BufferParameters.CAP_FLAT);
-            params.setQuadrantSegments(8);
-
-            Geometry buffer = BufferOp.bufferOp(jtsLine, halfWidth, params);
-            if (buffer != null && !buffer.isEmpty()) {
+            Geometry buffer = PolygonBreaker.createCorridor(jtsLine, halfWidth);
+            if (!buffer.isEmpty()) {
                 buffers.add(buffer);
             }
         }

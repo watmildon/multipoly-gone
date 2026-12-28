@@ -275,11 +275,7 @@ class PolygonBreaker {
             org.locationtech.jts.geom.LineString jtsLine = chainToJtsLineString(chain);
             if (jtsLine == null) continue;
 
-            // Buffer with flat endcaps
-            BufferParameters params = new BufferParameters();
-            params.setEndCapStyle(BufferParameters.CAP_FLAT);
-            params.setQuadrantSegments(8);
-            Geometry corridor = BufferOp.bufferOp(jtsLine, halfWidth, params);
+            Geometry corridor = createCorridor(jtsLine, halfWidth);
 
             if (!corridor.isEmpty()) {
                 corridorGeometries.add(corridor);
@@ -916,6 +912,31 @@ class PolygonBreaker {
         } catch (NumberFormatException e) {
             return 0;
         }
+    }
+
+    /** Returns the area that a road covers, with flat ends. */
+    static Geometry createCorridor(org.locationtech.jts.geom.LineString road, double halfWidth) {
+        BufferParameters params = new BufferParameters();
+        params.setEndCapStyle(BufferParameters.CAP_FLAT);
+        params.setQuadrantSegments(8);
+        Geometry corridor = BufferOp.bufferOp(road, halfWidth, params);
+        if (road.isSimple()) return corridor;
+
+        // Sometimes JTS also fills the loops of a road that follows itself, for example one that
+        // repeats its first segment after a loop. The area inside would be lost, so compare with
+        // the road built up from its segments and bends.
+        Coordinate[] coords = road.getCoordinates();
+        List<Geometry> parts = new ArrayList<>();
+        for (int i = 1; i < coords.length; i++) {
+            if (coords[i - 1].equals2D(coords[i])) continue;
+            parts.add(BufferOp.bufferOp(
+                GF.createLineString(new Coordinate[] {coords[i - 1], coords[i]}), halfWidth, params));
+            if (i < coords.length - 1 || road.isClosed()) {
+                parts.add(GF.createPoint(coords[i]).buffer(halfWidth));
+            }
+        }
+        Geometry assembled = CascadedPolygonUnion.union(parts);
+        return corridor.getArea() > assembled.getArea() * 1.001 ? assembled : corridor;
     }
 
     /** Extracts all Polygon geometries from a JTS Geometry (handles Multi/GeometryCollection). */
