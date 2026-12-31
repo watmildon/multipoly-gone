@@ -36,7 +36,7 @@ import org.openstreetmap.josm.tools.Logging;
 
 public class MultipolygonAnalyzer {
 
-    private static final int MAX_WAY_NODES = 2000;
+    static final int MAX_WAY_NODES = 2000;
 
     /**
      * Returns true if the debug mode preference is enabled.

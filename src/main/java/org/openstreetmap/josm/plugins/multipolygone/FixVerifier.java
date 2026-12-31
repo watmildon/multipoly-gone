@@ -330,7 +330,8 @@ class FixVerifier {
         return parts;
     }
 
-    private static Optional<List<WayChainBuilder.Ring>> buildRings(List<Way> ways) {
+    /** Returns the rings that the ways form, or nothing if some of the ways are left over. */
+    static Optional<List<WayChainBuilder.Ring>> buildRings(List<Way> ways) {
         Optional<List<WayChainBuilder.Ring>> rings = WayChainBuilder.buildRings(ways);
         if (rings.isPresent()) return rings;
         // Ways that run along a closed one can confuse it, although they form a ring of their own

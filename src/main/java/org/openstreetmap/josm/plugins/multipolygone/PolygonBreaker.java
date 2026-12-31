@@ -13,17 +13,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.locationtech.jts.geom.Coordinate;
+import org.locationtech.jts.geom.CoordinateArrays;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.GeometryFactory;
 import org.locationtech.jts.geom.LinearRing;
 import org.locationtech.jts.geom.MultiPolygon;
 import org.locationtech.jts.geom.Polygon;
 import org.locationtech.jts.geom.TopologyException;
+import org.locationtech.jts.geom.prep.PreparedGeometry;
+import org.locationtech.jts.geom.prep.PreparedGeometryFactory;
+import org.locationtech.jts.geom.util.GeometryFixer;
+import org.locationtech.jts.noding.snap.SnappingNoder;
 import org.locationtech.jts.operation.buffer.BufferOp;
 import org.locationtech.jts.operation.buffer.BufferParameters;
-import org.locationtech.jts.operation.union.CascadedPolygonUnion;
+import org.locationtech.jts.operation.overlayng.OverlayNG;
+import org.locationtech.jts.operation.overlayng.OverlayNGRobust;
+import org.locationtech.jts.simplify.TopologyPreservingSimplifier;
 import org.openstreetmap.josm.data.coor.EastNorth;
 import org.openstreetmap.josm.data.osm.BBox;
 import org.openstreetmap.josm.data.osm.DataSet;
@@ -61,12 +70,34 @@ class PolygonBreaker {
         return findUnclearOutlineTags(selected).isEmpty() ? findPlan(selected, ds) : null;
     }
 
-    /** Returns true if the outline crosses or touches itself, which JTS cannot always deal with. */
+    /** Returns true if the outline crosses itself, so that it is not clear what area it is. */
     static boolean isOutlineOdd(OsmPrimitive area) {
         Way outline = findOutline(area);
         if (outline == null || !outline.isClosed() || outline.hasIncompleteNodes()) return false;
         Polygon polygon = wayToJtsPolygon(outline);
-        return polygon != null && !polygon.isValid();
+        return polygon != null && findArea(polygon) == null;
+    }
+
+    /**
+     * Returns the area inside a ring, or null if the ring crosses itself. The ring may touch itself,
+     * go somewhere and straight back, or have a node twice in a row. The area is empty if the whole ring
+     * just goes there and back.
+     */
+    static Geometry findArea(Polygon polygon) {
+        if (polygon.isValid()) return polygon;
+        Geometry area = GeometryFixer.fix(polygon);
+        // Loops in opposite directions cancel each other out in the area of the polygon, others count twice
+        if (area.getArea() == 0) return GF.createPolygon();
+        return Math.abs(polygon.getArea() / area.getArea() - 1) < 1e-4 ? area : null;
+    }
+
+    /** Returns true if the edge of a hole crosses itself, so that it is not clear what area the hole is. */
+    static boolean isHoleOdd(List<WayChainBuilder.Ring> holes) {
+        return holes.stream().anyMatch(hole -> findArea(hole) == null);
+    }
+
+    static Geometry findArea(WayChainBuilder.Ring hole) {
+        return hole.getNodes().size() < 4 ? GF.createPolygon() : findArea(GeometryUtils.nodesToJtsPolygon(hole.getNodes()));
     }
 
     /** Finds a plan without looking at the tags. */
@@ -235,12 +266,19 @@ class PolygonBreaker {
     private static BreakPlan analyzeClosedWay(Way polygonWay, OsmPrimitive source,
                                                DataSet ds, List<Way> innerWays) {
         // 1. Convert polygon to JTS
-        Polygon jtsPolygon = wayToJtsPolygon(polygonWay);
+        Polygon outerRing = wayToJtsPolygon(polygonWay);
+        Geometry jtsPolygon = outerRing == null ? null : findArea(outerRing);
         if (jtsPolygon == null) return null;
 
         // Without knowing where the holes are, we cannot tell what the pieces should cover
         List<WayChainBuilder.Ring> holes = findHoles(innerWays);
         if (holes == null) return null;
+        Map<WayChainBuilder.Ring, Geometry> holeAreas = new LinkedHashMap<>();
+        for (WayChainBuilder.Ring hole : holes) {
+            Geometry area = findArea(hole);
+            if (area == null) return null;
+            holeAreas.put(hole, area);
+        }
 
         // 2. Find and chain crossing roads
         Set<Way> excludeWays = new HashSet<>();
@@ -286,25 +324,15 @@ class PolygonBreaker {
 
         if (corridorGeometries.isEmpty()) return null;
 
-        // 5. Union all corridors
-        Geometry corridorUnion;
-        if (corridorGeometries.size() == 1) {
-            corridorUnion = corridorGeometries.get(0);
-        } else {
-            corridorUnion = CascadedPolygonUnion.union(corridorGeometries);
-        }
-
-        // 6. Compute difference: polygon minus corridors, and minus the holes that they cross.
-        // The other holes each end up within one piece, and can stay as they are.
-        Map<WayChainBuilder.Ring, Polygon> crossedHoles;
+        // 5. Union all corridors, and the holes: roads and holes together can divide the polygon
+        double centimeter = metersToProjectionUnits(0.01, centroidLat);
         Geometry difference;
         try {
-            crossedHoles = findCrossedHoles(holes, corridorUnion);
-            if (crossedHoles == null) return null;
             List<Geometry> toRemove = new ArrayList<>(corridorGeometries);
-            toRemove.addAll(crossedHoles.values());
-            difference = jtsPolygon.difference(crossedHoles.isEmpty()
-                ? corridorUnion : CascadedPolygonUnion.union(toRemove));
+            toRemove.addAll(holeAreas.values());
+
+            // 6. Compute difference
+            difference = subtract(jtsPolygon, OverlayNGRobust.union(toRemove), centimeter);
         } catch (Exception e) {
             Logging.warn("Multipoly-Gone: JTS difference failed: " + e.getMessage());
             return null;
@@ -315,15 +343,19 @@ class PolygonBreaker {
         // 7. Extract result polygons
         List<Polygon> resultJtsPolygons = extractPolygons(difference);
         // Where a road meets a corner of the area or of a hole, rounding can leave specks
-        double centimeter = metersToProjectionUnits(0.01, centroidLat);
         resultJtsPolygons.removeIf(piece -> piece.getArea() < centimeter * centimeter);
-        if (resultJtsPolygons.size() < 2) return null; // no actual split
+        if (resultJtsPolygons.size() <= jtsPolygon.getNumGeometries()) return null; // no actual split
 
         // 8. Convert to BreakPlan with node reuse and arc simplification
         List<Node> originalNodes = new ArrayList<>(polygonWay.getNodes());
-        crossedHoles.keySet().forEach(hole -> originalNodes.addAll(hole.getNodes()));
+        holes.forEach(hole -> originalNodes.addAll(hole.getNodes()));
         List<BreakPlan.ResultPolygon> resultPolygons = new ArrayList<>();
-        Set<WayChainBuilder.Ring> cutHoles = new LinkedHashSet<>(crossedHoles.keySet());
+        Set<WayChainBuilder.Ring> cutHoles = new LinkedHashSet<>(holes);
+
+        // An outline that touches itself can go around a gap, which has no inner way
+        List<Polygon> outlineGaps = extractPolygons(jtsPolygon).stream()
+            .flatMap(p -> IntStream.range(0, p.getNumInteriorRing()).mapToObj(p::getInteriorRingN))
+            .map(ring -> GF.createPolygon(ring.getCoordinates())).toList();
 
         for (Polygon resultPoly : resultJtsPolygons) {
             // Roads can enclose another piece, for example a loop. Other gaps in a piece are one or
@@ -333,23 +365,23 @@ class PolygonBreaker {
             for (int i = 0; i < resultPoly.getNumInteriorRing(); i++) {
                 Coordinate[] ring = resultPoly.getInteriorRingN(i).getCoordinates();
                 Polygon enclosed = GF.createPolygon(ring);
-                if (resultJtsPolygons.stream().anyMatch(p -> p != resultPoly && enclosed.contains(p))) {
-                    newInnerRings.add(toResultRing(ring, originalNodes));
-                    area = area.difference(enclosed);
+                if (Stream.concat(resultJtsPolygons.stream(), outlineGaps.stream())
+                        .anyMatch(p -> p != resultPoly && enclosed.contains(p.getInteriorPoint()))) {
+                    newInnerRings.add(toResultRing(ring, originalNodes, centimeter));
+                    area = OverlayNGRobust.overlay(area, enclosed, OverlayNG.DIFFERENCE);
                 }
             }
 
             List<Way> keptInnerWays = new ArrayList<>();
             for (WayChainBuilder.Ring hole : holes) {
-                if (hole.getNodes().size() >= 4
-                    && area.contains(GeometryUtils.nodesToJtsPolygon(hole.getNodes()).getInteriorPoint())) {
+                if (!holeAreas.get(hole).isEmpty() && area.contains(holeAreas.get(hole).getInteriorPoint())) {
                     keptInnerWays.addAll(hole.getSourceWays());
                     cutHoles.remove(hole);
                 }
             }
 
             resultPolygons.add(new BreakPlan.ResultPolygon(
-                toResultRing(resultPoly.getExteriorRing().getCoordinates(), originalNodes),
+                toResultRing(resultPoly.getExteriorRing().getCoordinates(), originalNodes, centimeter),
                 keptInnerWays, newInnerRings));
         }
 
@@ -360,7 +392,7 @@ class PolygonBreaker {
             if (ls != null) roadLineStrings.add(ls);
         }
 
-        if (!validate(resultJtsPolygons, roadLineStrings, jtsPolygon, corridorUnion)) {
+        if (!validate(resultJtsPolygons, roadLineStrings, centimeter * 100)) {
             Logging.info("Multipoly-Gone: break validation failed");
             return null;
         }
@@ -375,55 +407,37 @@ class PolygonBreaker {
 
     /** Returns the closed rings that the inner ways form, or null if they do not. */
     static List<WayChainBuilder.Ring> findHoles(List<Way> innerWays) {
-        return innerWays.isEmpty() ? List.of() : WayChainBuilder.buildRings(innerWays).orElse(null);
+        return innerWays.isEmpty() ? List.of() : FixVerifier.buildRings(innerWays).orElse(null);
     }
 
     /**
-     * Finds the holes that a road corridor crosses, and those next to them: a hole must not
-     * share an edge with the outline, which is going to follow the holes that are crossed.
-     *
-     * @return the holes with their areas, or null if it is not clear what area a hole covers
+     * Subtracts one area from another. Points and lines up to a centimeter apart count as touching: OSM
+     * does not store positions any more precisely, and a road that ends at the edge of a hole has to
+     * reach it in spite of rounding.
      */
-    private static Map<WayChainBuilder.Ring, Polygon> findCrossedHoles(List<WayChainBuilder.Ring> holes,
-                                                                       Geometry corridorUnion) {
-        Map<WayChainBuilder.Ring, Polygon> remaining = new LinkedHashMap<>();
-        for (WayChainBuilder.Ring hole : holes) {
-            if (hole.getNodes().size() < 4) continue;
-            Polygon area = GeometryUtils.nodesToJtsPolygon(hole.getNodes());
-            if (area.isValid()) {
-                remaining.put(hole, area);
-            } else if (corridorUnion.intersects(area.convexHull())) {
-                return null;
-            }
+    static Geometry subtract(Geometry area, Geometry toRemove, double centimeter) {
+        try {
+            return OverlayNG.overlay(area, toRemove, OverlayNG.DIFFERENCE, new SnappingNoder(centimeter));
+        } catch (TopologyException e) {
+            return OverlayNGRobust.overlay(area, toRemove, OverlayNG.DIFFERENCE);
         }
-
-        Map<WayChainBuilder.Ring, Polygon> crossed = new LinkedHashMap<>();
-        LinkedList<Geometry> toCheck = new LinkedList<>(List.of(corridorUnion));
-        while (!toCheck.isEmpty()) {
-            Geometry removed = toCheck.remove();
-            remaining.entrySet().removeIf(hole -> {
-                // Touching in single points is fine
-                if (!removed.intersects(hole.getValue())
-                    || removed.intersection(hole.getValue()).getDimension() < 1) return false;
-                crossed.put(hole.getKey(), hole.getValue());
-                toCheck.add(hole.getValue());
-                return true;
-            });
-        }
-        return crossed;
     }
 
     /** Rounding can give the same point twice in a row, which counts only once. */
-    private static BreakPlan.ResultRing toResultRing(Coordinate[] coords, List<Node> originalNodes) {
+    static BreakPlan.ResultRing toResultRing(Coordinate[] coords, List<Node> originalNodes,
+                                               double tolerance) {
         List<EastNorth> points = new ArrayList<>();
         List<Node> reusedNodes = new ArrayList<>();
         for (int i = 0; i < coords.length - 1; i++) {
             EastNorth en = new EastNorth(coords[i].x, coords[i].y);
-            Node node = findMatchingNode(en, originalNodes);
+            Node node = findMatchingNode(en, originalNodes, tolerance);
             int last = points.size() - 1;
             if (last >= 0 && isSamePoint(en, node, points.get(last), reusedNodes.get(last))) continue;
             points.add(en);
-            reusedNodes.add(node);
+            // Where a piece is very narrow, both sides can be close to the same node
+            boolean usedBefore = node != null && reusedNodes.contains(node)
+                && !(i == coords.length - 2 && node == reusedNodes.get(0));
+            reusedNodes.add(usedBefore ? null : node);
         }
         int last = points.size() - 1;
         if (last > 0 && isSamePoint(points.get(0), reusedNodes.get(0), points.get(last), reusedNodes.get(last))) {
@@ -458,10 +472,12 @@ class PolygonBreaker {
      * Finds highway ways that cross or lie inside the polygon and chains
      * connected ways into logical road polylines.
      */
-    private static List<RoadChain> findAndChainRoads(Way polygonWay, Polygon jtsPolygon,
+    private static List<RoadChain> findAndChainRoads(Way polygonWay, Geometry jtsPolygon,
                                                       DataSet ds, Set<Way> excludeWays,
                                                       List<MultipolyGonePreferences.BreakTagWidth> tagWidths) {
         BBox bbox = polygonWay.getBBox();
+
+        PreparedGeometry polygon = PreparedGeometryFactory.prepare(jtsPolygon);
 
         // Find candidate ways matching any configured tag filter
         List<Way> candidates = new ArrayList<>();
@@ -473,7 +489,7 @@ class PolygonBreaker {
             // included as dividers (they create cutouts inside the polygon)
 
             // Check if any segment actually intersects or is inside the polygon
-            if (wayIntersectsOrInsidePolygon(w, jtsPolygon)) {
+            if (wayIntersectsOrInsidePolygon(w, polygon)) {
                 candidates.add(w);
             }
         }
@@ -666,7 +682,7 @@ class PolygonBreaker {
      * Checks if any segment of a way intersects or lies inside the polygon.
      * Nodes that are not downloaded have no position and are passed over.
      */
-    private static boolean wayIntersectsOrInsidePolygon(Way way, Polygon jtsPolygon) {
+    private static boolean wayIntersectsOrInsidePolygon(Way way, PreparedGeometry jtsPolygon) {
         for (int i = 0; i < way.getNodesCount(); i++) {
             EastNorth en = way.getNode(i).getEastNorth();
             if (en == null) continue;
@@ -939,27 +955,37 @@ class PolygonBreaker {
         params.setEndCapStyle(BufferParameters.CAP_FLAT);
         params.setQuadrantSegments(8);
         Geometry corridor = BufferOp.bufferOp(road, halfWidth, params);
-        if (road.isSimple()) return corridor;
+        double tolerance = halfWidth / 100;
+        if (road.isSimple()
+            && OverlayNGRobust.overlay(road, corridor, OverlayNG.DIFFERENCE).getLength() < tolerance) return corridor;
 
-        // Sometimes JTS also fills the loops of a road that follows itself, for example one that
-        // repeats its first segment after a loop. The area inside would be lost, so compare with
-        // the road built up from its segments and bends.
-        Coordinate[] coords = road.getCoordinates();
+        // For a road that follows itself, for example one that repeats its first segment after a loop,
+        // JTS sometimes fills the loop, or leaves out a part of the road. It can also leave out short
+        // segments of a wide road. So compare with the road built up from its segments and bends,
+        // which has more points than needed.
+        List<Coordinate> points = new ArrayList<>(List.of(CoordinateArrays.removeRepeatedPoints(road.getCoordinates())));
+        if (points.size() < 3) return corridor;
+        if (road.isClosed()) points.add(points.get(1));
         List<Geometry> parts = new ArrayList<>();
-        for (int i = 1; i < coords.length; i++) {
-            if (coords[i - 1].equals2D(coords[i])) continue;
-            parts.add(BufferOp.bufferOp(
-                GF.createLineString(new Coordinate[] {coords[i - 1], coords[i]}), halfWidth, params));
-            if (i < coords.length - 1 || road.isClosed()) {
-                parts.add(GF.createPoint(coords[i]).buffer(halfWidth));
+        for (int i = 2; i < points.size(); i++) {
+            Coordinate bend = points.get(i - 1);
+            org.locationtech.jts.geom.LineString part = GF.createLineString(
+                new Coordinate[] {points.get(i - 2), bend, points.get(i)});
+            if (part.isSimple()) {
+                parts.add(BufferOp.bufferOp(part, halfWidth, params));
+            } else { // straight back
+                parts.add(BufferOp.bufferOp(GF.createLineString(new Coordinate[] {points.get(i - 2), bend}), halfWidth, params));
+                parts.add(BufferOp.bufferOp(GF.createLineString(new Coordinate[] {bend, points.get(i)}), halfWidth, params));
+                parts.add(GF.createPoint(bend).buffer(halfWidth));
             }
         }
-        Geometry assembled = CascadedPolygonUnion.union(parts);
-        return corridor.getArea() > assembled.getArea() * 1.001 ? assembled : corridor;
+        Geometry assembled = OverlayNGRobust.union(parts);
+        return OverlayNGRobust.overlay(corridor, assembled, OverlayNG.SYMDIFFERENCE).buffer(-tolerance).isEmpty()
+            ? corridor : TopologyPreservingSimplifier.simplify(assembled, tolerance / 10);
     }
 
     /** Extracts all Polygon geometries from a JTS Geometry (handles Multi/GeometryCollection). */
-    private static List<Polygon> extractPolygons(Geometry geom) {
+    static List<Polygon> extractPolygons(Geometry geom) {
         List<Polygon> result = new ArrayList<>();
         if (geom instanceof Polygon p) {
             if (!p.isEmpty() && p.getArea() > 0) {
@@ -981,14 +1007,20 @@ class PolygonBreaker {
     }
 
     /**
-     * Finds a node from the original polygon or its holes that matches the given coordinate
-     * within a small tolerance, or returns null if no match.
+     * Finds the node from the original polygon or its holes that is closest to the given coordinate,
+     * or returns null if none is within the tolerance.
      */
-    private static Node findMatchingNode(EastNorth point, List<Node> originalNodes) {
+    private static Node findMatchingNode(EastNorth point, List<Node> originalNodes, double tolerance) {
+        Node closest = null;
+        double least = tolerance;
         for (Node n : originalNodes) {
-            if (isSamePoint(n.getEastNorth(), point)) return n;
+            double distance = n.getEastNorth().distance(point);
+            if (distance <= least && (closest == null || distance < least)) {
+                closest = n;
+                least = distance;
+            }
         }
-        return null;
+        return closest;
     }
 
     private static boolean isSamePoint(EastNorth a, EastNorth b) {
@@ -1000,19 +1032,24 @@ class PolygonBreaker {
     // Validation
     // -----------------------------------------------------------------------
 
+    /** Returns false if two geometries are clearly apart, which is much faster than comparing them. */
+    private static boolean haveCommonGround(Geometry a, Geometry b) {
+        return a.getEnvelopeInternal().intersects(b.getEnvelopeInternal());
+    }
+
     /**
      * Validates the break result before offering it to the user.
      * Returns false if any invariant is violated.
      */
     private static boolean validate(List<Polygon> resultPolygons,
-                                     List<org.locationtech.jts.geom.LineString> roadLines,
-                                     Polygon originalPolygon,
-                                     Geometry corridorUnion) {
+                                    List<org.locationtech.jts.geom.LineString> roadLines, double meter) {
         // 1. No overlap between result polygons
         for (int i = 0; i < resultPolygons.size(); i++) {
             for (int j = i + 1; j < resultPolygons.size(); j++) {
-                Geometry intersection = resultPolygons.get(i).intersection(resultPolygons.get(j));
-                if (intersection.getArea() > 1e-10) {
+                if (!haveCommonGround(resultPolygons.get(i), resultPolygons.get(j))) continue;
+                Geometry intersection = OverlayNGRobust.overlay(
+                    resultPolygons.get(i), resultPolygons.get(j), OverlayNG.INTERSECTION);
+                if (intersection.getArea() > 1e-4 * meter * meter) {
                     Logging.warn("Multipoly-Gone: result polygons {0} and {1} overlap (area={2})",
                         i, j, intersection.getArea());
                     return false;
@@ -1024,9 +1061,11 @@ class PolygonBreaker {
         for (int i = 0; i < resultPolygons.size(); i++) {
             Polygon rp = resultPolygons.get(i);
             for (org.locationtech.jts.geom.LineString road : roadLines) {
-                Geometry clipped = road.intersection(rp);
-                // Allow touching (boundary) but not crossing through interior
-                if (clipped.getLength() > 1e-8 && rp.contains(clipped)) {
+                if (!haveCommonGround(road, rp)) continue;
+                Geometry clipped = OverlayNGRobust.overlay(road, rp, OverlayNG.INTERSECTION);
+                // Allow touching (boundary) but not crossing through interior. At a sharp bend
+                // the corridor can miss a few centimeters of the road.
+                if (clipped.getLength() > meter && rp.contains(clipped)) {
                     Logging.warn("Multipoly-Gone: road crosses through result polygon {0}", i);
                     return false;
                 }

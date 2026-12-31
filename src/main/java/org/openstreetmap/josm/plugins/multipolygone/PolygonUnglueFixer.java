@@ -3,24 +3,28 @@ package org.openstreetmap.josm.plugins.multipolygone;
 import static org.openstreetmap.josm.tools.I18n.tr;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.openstreetmap.josm.command.AddCommand;
 import org.openstreetmap.josm.command.ChangeNodesCommand;
 import org.openstreetmap.josm.command.Command;
+import org.openstreetmap.josm.command.DeleteCommand;
 import org.openstreetmap.josm.command.SequenceCommand;
 import org.openstreetmap.josm.data.UndoRedoHandler;
 import org.openstreetmap.josm.data.coor.EastNorth;
-import org.openstreetmap.josm.data.coor.LatLon;
+import org.openstreetmap.josm.data.osm.BBox;
 import org.openstreetmap.josm.data.osm.DataSet;
 import org.openstreetmap.josm.data.osm.Node;
 import org.openstreetmap.josm.data.osm.OsmPrimitive;
-import org.openstreetmap.josm.data.osm.Relation;
-import org.openstreetmap.josm.data.osm.RelationMember;
 import org.openstreetmap.josm.data.osm.Way;
+import org.openstreetmap.josm.data.projection.Projection;
 import org.openstreetmap.josm.data.projection.ProjectionRegistry;
 import org.openstreetmap.josm.tools.Logging;
-import org.openstreetmap.josm.data.projection.Projection;
 
 /**
  * Builds JOSM commands to execute an {@link UngluePlan}.
@@ -30,34 +34,18 @@ import org.openstreetmap.josm.data.projection.Projection;
 class PolygonUnglueFixer {
 
     /**
+     * Tolerance in meters for matching an offset position to an existing node.
+     * With JTS buffer/difference, adjacent areas may produce slightly different
+     * vertex positions along the corridor edge, so we use a generous tolerance.
+     */
+    private static final double REUSE_TOLERANCE_METERS = 0.5;
+
+    /**
      * Executes an unglue plan: builds commands, wraps them in an undoable
      * sequence, and submits to JOSM's undo/redo handler.
      */
     static void execute(UngluePlan plan) {
-        List<Command> commands = buildCommands(plan);
-        if (commands.isEmpty()) {
-            Logging.info("Multipoly-Gone: no commands generated for unglue plan");
-            return;
-        }
-
-        Logging.info("Multipoly-Gone: executing {0} commands for polygon unglue", commands.size());
-
-        for (Command cmd : commands) {
-            cmd.executeCommand();
-        }
-        try {
-            Command seq = SequenceCommand.wrapIfNeeded(
-                tr("Unglue area from centerline"), commands);
-            for (int i = commands.size() - 1; i >= 0; i--) {
-                commands.get(i).undoCommand();
-            }
-            UndoRedoHandler.getInstance().add(seq);
-        } catch (RuntimeException e) {
-            for (int i = commands.size() - 1; i >= 0; i--) {
-                commands.get(i).undoCommand();
-            }
-            throw e;
-        }
+        execute(List.of(plan), tr("Unglue area from centerline"));
     }
 
     /**
@@ -66,47 +54,40 @@ class PolygonUnglueFixer {
      * reuse nodes created by earlier ones), then wrapped in one SequenceCommand.
      */
     static void executeAll(List<UngluePlan> plans) {
-        List<Command> allCommands = new ArrayList<>();
+        execute(plans, tr("Unglue all areas from centerlines"));
+    }
 
-        for (UngluePlan plan : plans) {
-            List<Command> commands = buildCommands(plan);
-            for (Command cmd : commands) {
-                cmd.executeCommand();
-            }
-            allCommands.addAll(commands);
-        }
-
-        if (allCommands.isEmpty()) return;
-
-        Logging.info("Multipoly-Gone: executed {0} commands for {1} unglue plans",
-            allCommands.size(), plans.size());
-
+    private static void execute(List<UngluePlan> plans, String name) {
+        List<Command> executed = new ArrayList<>();
+        Set<Way> changed = new HashSet<>();
         try {
-            Command seq = SequenceCommand.wrapIfNeeded(
-                tr("Unglue all areas from centerlines"), allCommands);
-            for (int i = allCommands.size() - 1; i >= 0; i--) {
-                allCommands.get(i).undoCommand();
+            for (UngluePlan plan : plans) {
+                // A way can be an area itself and the outline of another one. Its plans are the same.
+                if (!changed.add(PolygonUngluer.findOutline(plan.getSource()))) continue;
+                for (Command cmd : buildCommands(plan)) {
+                    cmd.executeCommand();
+                    executed.add(cmd);
+                }
             }
-            UndoRedoHandler.getInstance().add(seq);
-        } catch (RuntimeException e) {
-            for (int i = allCommands.size() - 1; i >= 0; i--) {
-                allCommands.get(i).undoCommand();
+        } finally {
+            // Undo before handing to UndoRedoHandler (it will replay), or because something went wrong
+            for (int i = executed.size() - 1; i >= 0; i--) {
+                executed.get(i).undoCommand();
             }
-            throw e;
         }
+        if (executed.isEmpty()) {
+            Logging.info("Multipoly-Gone: no commands generated for unglue plan");
+            return;
+        }
+        Logging.info("Multipoly-Gone: executing {0} commands for {1} unglue plans", executed.size(), plans.size());
+        UndoRedoHandler.getInstance().add(SequenceCommand.wrapIfNeeded(name, executed));
     }
 
     /**
-     * Tolerance in meters for matching an offset position to an existing node.
-     * With JTS buffer/difference, adjacent areas may produce slightly different
-     * vertex positions along the corridor edge, so we use a generous tolerance.
-     */
-    private static final double REUSE_TOLERANCE_METERS = 0.5;
-
-    /**
      * Builds the list of JOSM commands for an unglue plan.
-     * Creates new nodes at offset positions and changes the way's node list.
-     * When an existing node in the DataSet already occupies the target offset
+     * Creates new nodes at offset positions, changes the way's node list, and deletes the old
+     * nodes that nothing needs any more.
+     * When a node of a neighbouring area already occupies the target offset
      * position (e.g., from a previously executed unglue on an adjacent area),
      * that node is reused to maintain connectivity.
      */
@@ -114,87 +95,90 @@ class PolygonUnglueFixer {
         List<Command> commands = new ArrayList<>();
         OsmPrimitive source = plan.getSource();
         DataSet ds = source.getDataSet();
-        if (ds == null) return commands;
-
-        // Find the actual way to modify
-        Way targetWay;
-        if (source instanceof Way way) {
-            targetWay = way;
-        } else if (source instanceof Relation rel) {
-            targetWay = findOuterWay(rel);
-        } else {
+        Way outline = PolygonUngluer.findOutline(source);
+        if (ds == null || outline == null) return commands;
+        if (!outline.isReferrersDownloaded()) {
+            Logging.info("Multipoly-Gone: not ungluing {0} {1}, it is not known what uses way {2}",
+                source.getType(), source.getUniqueId(), outline.getUniqueId());
             return commands;
         }
-        if (targetWay == null) return commands;
 
-        Projection proj = ProjectionRegistry.getProjection();
-        double toleranceEN = REUSE_TOLERANCE_METERS / proj.getMetersPerUnit();
+        List<Node> nodes = findNodes(plan, ds, outline);
+        for (Node node : new LinkedHashSet<>(nodes)) {
+            if (node.getDataSet() == null) commands.add(new AddCommand(ds, node));
+        }
+        commands.add(new ChangeNodesCommand(outline, nodes));
 
-        // Build the new node list from the result geometry
-        List<EastNorth> resultGeom = plan.getResultGeometry();
-        List<Node> resultReused = plan.getResultReusedNodes();
-
-        // Track nodes created within this call so we can reuse them too
-        List<Node> createdNodes = new ArrayList<>();
-
-        List<Node> newNodes = new ArrayList<>();
-        for (int i = 0; i < resultGeom.size(); i++) {
-            Node reused = resultReused.get(i);
-            if (reused != null) {
-                newNodes.add(reused);
-            } else {
-                EastNorth targetEN = resultGeom.get(i);
-                // Try to find an existing node at this position
-                Node existing = findNearbyNode(ds, createdNodes, targetEN, toleranceEN);
-                if (existing != null) {
-                    newNodes.add(existing);
-                } else {
-                    LatLon ll = proj.eastNorth2latlon(targetEN);
-                    Node node = new Node(ll);
-                    commands.add(new AddCommand(ds, node));
-                    createdNodes.add(node);
-                    newNodes.add(node);
-                }
+        Set<Node> unused = new LinkedHashSet<>(outline.getNodes());
+        nodes.forEach(unused::remove);
+        Set<String> insignificantTags = PolygonBreaker.getInsignificantTags(source);
+        for (Node node : unused) {
+            if (!MultipolygonFixer.hasSignificantTags(node, insignificantTags) && node.isReferrersDownloaded()
+                    && node.getReferrers().stream().allMatch(r -> r == outline)) {
+                commands.add(new DeleteCommand(node));
             }
         }
-
-        // Change the way's nodes
-        commands.add(new ChangeNodesCommand(targetWay, newNodes));
-
         return commands;
     }
 
-    /**
-     * Searches for an existing node near the target position. Checks both
-     * the DataSet (for nodes from previous unglue operations) and the list
-     * of nodes created in the current call.
-     */
-    private static Node findNearbyNode(DataSet ds, List<Node> createdNodes,
-                                        EastNorth target, double toleranceEN) {
-        // Check nodes created in this batch first (fast, small list)
-        for (Node n : createdNodes) {
-            EastNorth en = n.getEastNorth();
-            if (en != null && en.distance(target) <= toleranceEN) {
-                return n;
+    /** Returns the nodes for the new outline: old ones, ones of neighbouring areas, and new ones. */
+    private static List<Node> findNodes(UngluePlan plan, DataSet ds, Way outline) {
+        List<EastNorth> points = plan.getResultGeometry();
+        double tolerance = PolygonBreaker.metersToProjectionUnits(
+            REUSE_TOLERANCE_METERS, outline.getBBox().getCenter().lat());
+
+        // Each node goes to the point that it is closest to
+        Map<Node, Integer> pointOfNeighbour = new HashMap<>();
+        for (int i = 0; i < points.size() - 1; i++) {
+            if (plan.getResultReusedNodes().get(i) != null) continue;
+            EastNorth point = points.get(i);
+            for (Node node : findNeighbourNodes(ds, outline, point, tolerance)) {
+                pointOfNeighbour.merge(node, i, (was, now) -> node.getEastNorth().distance(points.get(was))
+                    <= node.getEastNorth().distance(point) ? was : now);
             }
         }
-        // Search the DataSet for a nearby node
-        for (Node n : ds.getNodes()) {
-            if (n.isDeleted() || n.isIncomplete()) continue;
-            EastNorth en = n.getEastNorth();
-            if (en != null && en.distance(target) <= toleranceEN) {
-                return n;
-            }
-        }
-        return null;
+        Node[] neighbours = new Node[points.size() - 1];
+        pointOfNeighbour.forEach((node, i) -> {
+            if (neighbours[i] == null || node.getEastNorth().distance(points.get(i))
+                    < neighbours[i].getEastNorth().distance(points.get(i))) neighbours[i] = node;
+        });
+
+        List<Node> nodes = toNodes(plan, neighbours);
+        // The nodes of the neighbours are not exactly in the right place, which can make the edge cross itself
+        return GeometryUtils.nodesToJtsPolygon(nodes).isValid() ? nodes : toNodes(plan, new Node[points.size() - 1]);
     }
 
-    private static Way findOuterWay(Relation rel) {
-        for (RelationMember m : rel.getMembers()) {
-            if (m.isWay() && ("outer".equals(m.getRole()) || m.getRole().isEmpty())) {
-                return m.getWay();
-            }
+    private static List<Node> toNodes(UngluePlan plan, Node[] neighbours) {
+        Projection projection = ProjectionRegistry.getProjection();
+        List<Node> nodes = new ArrayList<>();
+        for (int i = 0; i < neighbours.length; i++) {
+            Node old = plan.getResultReusedNodes().get(i);
+            nodes.add(old != null ? old : neighbours[i] != null ? neighbours[i]
+                : new Node(projection.eastNorth2latlon(plan.getResultGeometry().get(i))));
         }
-        return null;
+        nodes.add(nodes.get(0));
+        return nodes;
+    }
+
+    /**
+     * Finds the nodes near a position that belong to nothing but neighbouring areas. An area must not
+     * be glued to another road instead, or to a tree or a building that happens to be there.
+     */
+    private static List<Node> findNeighbourNodes(DataSet ds, Way outline, EastNorth position, double tolerance) {
+        Projection projection = ProjectionRegistry.getProjection();
+        BBox bbox = new BBox();
+        bbox.add(projection.eastNorth2latlon(position.add(-tolerance, -tolerance)));
+        bbox.add(projection.eastNorth2latlon(position.add(tolerance, tolerance)));
+        return ds.searchNodes(bbox).stream()
+            .filter(n -> !n.isDeleted() && !n.isIncomplete() && !n.hasKeys() && !outline.containsNode(n)
+                && n.getEastNorth().distance(position) <= tolerance)
+            .filter(n -> n.getReferrers().stream().allMatch(PolygonUnglueFixer::isEdgeOfArea)
+                && n.getReferrers().stream().anyMatch(Way.class::isInstance))
+            .toList();
+    }
+
+    private static boolean isEdgeOfArea(OsmPrimitive p) {
+        return p instanceof Way w && !w.hasKey("building") && !PolygonUngluer.isCenterlineWay(w)
+            && (w.isClosed() || w.getReferrers().stream().anyMatch(r -> r.hasTag("type", "multipolygon")));
     }
 }

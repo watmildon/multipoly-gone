@@ -3,16 +3,27 @@ package org.openstreetmap.josm.plugins.multipolygone;
 import static org.openstreetmap.josm.tools.I18n.tr;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
+import org.locationtech.jts.algorithm.Area;
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Geometry;
+import org.locationtech.jts.geom.GeometryFactory;
 import org.locationtech.jts.geom.LineString;
 import org.locationtech.jts.geom.Polygon;
-import org.locationtech.jts.operation.union.CascadedPolygonUnion;
+import org.locationtech.jts.geom.TopologyException;
+import org.locationtech.jts.operation.linemerge.LineMerger;
+import org.locationtech.jts.operation.overlayng.OverlayNG;
+import org.locationtech.jts.operation.overlayng.OverlayNGRobust;
 import org.openstreetmap.josm.data.coor.EastNorth;
 import org.openstreetmap.josm.data.osm.DataSet;
 import org.openstreetmap.josm.data.osm.Node;
@@ -29,6 +40,8 @@ import org.openstreetmap.josm.tools.Logging;
  * centerline using JTS buffer/difference operations.
  */
 class PolygonUngluer {
+
+    private static final GeometryFactory GF = new GeometryFactory();
 
     /**
      * Returns the set of tag keys whose ways are considered "centerline" linear features,
@@ -48,42 +61,51 @@ class PolygonUngluer {
         return keys;
     }
 
-    /** Tolerance for matching JTS result coordinates back to original nodes. */
-    private static final double NODE_MATCH_TOLERANCE = 1e-8;
+    /** A plan, or what keeps us from pulling the edge off, or neither if the area is not glued to anything. */
+    private record Result(UngluePlan plan, String problem) {
+        static final Result NOT_GLUED = new Result(null, null);
+
+        static Result of(String problem) {
+            return new Result(null, problem);
+        }
+    }
 
     /**
      * Analyzes whether the given primitive has boundary nodes glued to centerline features.
      *
      * @return an UngluePlan, or null if no glued segments are found, or if the area or
-     *     a centerline it is glued to is missing nodes (issue #33)
+     *     a centerline it is glued to is missing nodes (issue #33), or for a reason that
+     *     {@link #whyNoPlan} returns
      */
     static UngluePlan analyze(OsmPrimitive selected, DataSet ds) {
-        if (selected instanceof Way way) {
-            if (way.isIncomplete() || way.isDeleted()) return null;
-            if (!way.isClosed() || way.getNodesCount() < 4) return null;
-            return analyzeClosedWay(way, way, ds);
-        } else if (selected instanceof Relation rel) {
-            return analyzeMultipolygon(rel, ds);
-        }
-        return null;
+        return findPlan(selected).plan;
     }
 
-    private static UngluePlan analyzeMultipolygon(Relation rel, DataSet ds) {
-        String type = rel.get("type");
-        if (!"multipolygon".equals(type) && !"boundary".equals(type)) return null;
+    /** Returns why the edge of an area cannot be pulled off, or null if it is not glued to anything. */
+    static String whyNoPlan(OsmPrimitive selected) {
+        return findPlan(selected).problem;
+    }
 
-        // For now: only handle single closed outer way
-        Way outerWay = null;
-        for (RelationMember m : rel.getMembers()) {
-            if (!m.isWay()) continue;
-            String role = m.getRole();
-            if ("outer".equals(role) || role.isEmpty()) {
-                if (outerWay != null) return null; // multiple outers — too complex for now
-                outerWay = m.getWay();
-            }
+    private static Result findPlan(OsmPrimitive selected) {
+        Way outline = findOutline(selected);
+        if (outline == null) return Result.NOT_GLUED;
+        try {
+            return findPlan(outline, selected);
+        } catch (TopologyException e) {
+            Logging.info("Multipoly-Gone: no unglue plan for {0}: {1}", selected.getUniqueId(), e.getMessage());
+            return Result.of(tr("Can''t unglue, its geometry is too complicated"));
         }
-        if (outerWay == null || !outerWay.isClosed() || outerWay.getNodesCount() < 4) return null;
-        return analyzeClosedWay(outerWay, rel, ds);
+    }
+
+    /** Returns the outline of an area if it is a single closed way whose nodes are all downloaded. */
+    static Way findOutline(OsmPrimitive area) {
+        if (area instanceof Relation rel) {
+            String type = rel.get("type");
+            if (!"multipolygon".equals(type) && !"boundary".equals(type)) return null;
+        }
+        Way outline = PolygonBreaker.findOutline(area);
+        return outline == null || outline.isIncomplete() || outline.isDeleted() || outline.hasIncompleteNodes()
+            || !outline.isClosed() || outline.getNodesCount() < 4 ? null : outline;
     }
 
     /**
@@ -92,18 +114,14 @@ class PolygonUngluer {
      *
      * @param areaWay the closed way defining the area boundary
      * @param source  the original primitive (Way or Relation)
-     * @param ds      the dataset
      */
-    private static UngluePlan analyzeClosedWay(Way areaWay, OsmPrimitive source, DataSet ds) {
+    private static Result findPlan(Way areaWay, OsmPrimitive source) {
         List<MultipolyGonePreferences.BreakTagWidth> tagWidths =
             MultipolyGonePreferences.getBreakTagWidths();
-
-        if (areaWay.hasIncompleteNodes()) return null;
 
         // Get boundary nodes (exclude closure duplicate: last == first)
         List<Node> boundaryNodes = areaWay.getNodes();
         int ringSize = boundaryNodes.size() - 1; // closed way repeats first node
-        if (ringSize < 3) return null;
 
         // Collect the set of ways that are part of this area (to exclude from centerline search)
         Set<Way> areaWays = new HashSet<>();
@@ -134,30 +152,166 @@ class PolygonUngluer {
         // Stage 2: Only keep centerlines that share an edge (2+ consecutive
         // boundary nodes). A road that merely touches the area at a single
         // node (e.g., a T-junction) should NOT be buffered away.
-        Set<Way> edgeCenterlines = findEdgeSharingCenterlines(
-            boundaryNodes, ringSize, nodeCenterlines);
+        double latitude = areaWay.getBBox().getCenter().lat();
+        double meter = PolygonBreaker.metersToProjectionUnits(1, latitude);
+        double centimeter = meter / 100;
+        Set<Way> gluedWays = findGluedWays(boundaryNodes, ringSize, nodeCenterlines);
+        if (gluedWays.stream().anyMatch(Way::hasIncompleteNodes)) return Result.NOT_GLUED;
+        Map<Way, List<LineString>> gluedSections = new LinkedHashMap<>();
+        for (Way w : gluedWays) {
+            List<LineString> sections = findGluedSections(boundaryNodes, w, getWayWidth(w, tagWidths) / 2 * meter);
+            if (!sections.isEmpty()) gluedSections.put(w, sections);
+        }
 
-        if (edgeCenterlines.isEmpty()) return null;
-        if (edgeCenterlines.stream().anyMatch(Way::hasIncompleteNodes)) return null;
+        if (gluedSections.isEmpty()) return Result.NOT_GLUED;
+        if (isPartOfBoundary(areaWay, source)) return Result.of(tr("Can''t unglue, its outline is part of a boundary"));
 
         List<UngluePlan.CenterlineCorridor> corridors = new ArrayList<>();
-        for (Way w : edgeCenterlines) {
+        for (Way w : gluedSections.keySet()) {
             corridors.add(new UngluePlan.CenterlineCorridor(
                 w, getWayWidth(w, tagWidths)));
         }
 
         // Stage 3: JTS buffer + difference
-        List<EastNorth> resultGeometry = new ArrayList<>();
-        List<Node> resultReusedNodes = new ArrayList<>();
+        Polygon outerRing = GeometryUtils.wayToJtsPolygon(areaWay);
+        Geometry inside = outerRing == null ? null : PolygonBreaker.findArea(outerRing);
+        if (inside == null) return Result.of(tr("Can''t unglue, its outline crosses itself"));
 
-        if (!computeBufferedResult(areaWay, corridors, resultGeometry, resultReusedNodes)) {
-            return null;
+        List<Geometry> buffers = new ArrayList<>();
+        for (UngluePlan.CenterlineCorridor corridor : corridors) {
+            double halfWidth = corridor.getWidthMeters() / 2.0 * meter;
+            for (LineString part : findPartsAtEdge(corridor.getCenterlineWay(), inside,
+                    gluedSections.get(corridor.getCenterlineWay()), centimeter)) {
+                buffers.add(PolygonBreaker.createCorridor(part, halfWidth));
+            }
         }
+        if (buffers.isEmpty()) return Result.NOT_GLUED;
+        Geometry covered = OverlayNGRobust.union(buffers);
+        for (UngluePlan.CenterlineCorridor corridor : corridors) {
+            // Where a road meets itself at the edge, a corner of its corridor can be missing
+            double halfWidth = corridor.getWidthMeters() / 2.0 * meter;
+            for (LineString section : gluedSections.get(corridor.getCenterlineWay())) {
+                Geometry strip = PolygonBreaker.createCorridor(section, halfWidth);
+                if (!OverlayNGRobust.overlay(strip, covered, OverlayNG.DIFFERENCE).buffer(-centimeter).isEmpty()) {
+                    buffers.add(strip);
+                }
+            }
+        }
+
+        List<Polygon> pieces = PolygonBreaker.extractPolygons(
+            PolygonBreaker.subtract(inside, OverlayNGRobust.union(buffers), centimeter));
+        if (pieces.isEmpty()) return Result.of(tr("Can''t unglue, the road covers all of it"));
+        pieces.sort(Comparator.comparingDouble(Polygon::getArea).reversed());
+        Polygon result = pieces.get(0);
+
+        // The outline stays a single way, so everything else would be lost. Bits of up to
+        // a square meter are left over where a road and an edge are almost parallel.
+        double lost = pieces.stream().skip(1).mapToDouble(Polygon::getArea).sum()
+            + GF.createPolygon(result.getExteriorRing().getCoordinates()).getArea() - result.getArea();
+        if (lost > meter * meter) return Result.of(tr("Can''t unglue, that would divide it"));
+
+        if (source instanceof Relation rel) {
+            String problem = findProblemWithHoles(rel, inside, result, centimeter);
+            if (problem != null) return Result.of(problem);
+        }
+
+        // Stage 4: the new outline, in the same direction and from the same node as far as possible
+        BreakPlan.ResultRing ring = PolygonBreaker.toResultRing(
+            result.getExteriorRing().getCoordinates(), boundaryNodes, centimeter);
+        if (ring.coordinates.size() < 4) return Result.of(tr("Can''t unglue, the road covers all of it"));
+        if (ring.coordinates.size() > MultipolygonAnalyzer.MAX_WAY_NODES) {
+            return Result.of(tr("Can''t unglue, its outline would have too many nodes"));
+        }
+        List<EastNorth> points = new ArrayList<>(ring.coordinates.subList(0, ring.coordinates.size() - 1));
+        List<Node> reusedNodes = new ArrayList<>(ring.reusedNodes.subList(0, points.size()));
+        if (Area.ofRingSigned(outerRing.getCoordinates()) > 0 != Area.ofRingSigned(result.getExteriorRing().getCoordinates()) > 0) {
+            Collections.reverse(points);
+            Collections.reverse(reusedNodes);
+        }
+        boundaryNodes.stream().mapToInt(reusedNodes::indexOf).filter(i -> i >= 0).findFirst().ifPresent(start -> {
+            Collections.rotate(points, -start);
+            Collections.rotate(reusedNodes, -start);
+        });
+        points.add(points.get(0));
+        reusedNodes.add(reusedNodes.get(0));
 
         String desc = tr("{0} centerline(s) — clipped by half-width corridor buffer",
             corridors.size());
+        return new Result(new UngluePlan(source, corridors, points, reusedNodes, desc), null);
+    }
 
-        return new UngluePlan(source, corridors, resultGeometry, resultReusedNodes, desc);
+    /** Boundaries often follow a road on purpose, and moving a way moves everything that it is part of. */
+    private static boolean isPartOfBoundary(Way outline, OsmPrimitive source) {
+        return outline != source && outline.hasKey("boundary") || outline.getReferrers().stream().anyMatch(r -> r != source
+            && r instanceof Relation && (r.hasTag("type", "boundary") || r.hasKey("boundary")));
+    }
+
+    /** Clearings must stay inside the outline. */
+    private static String findProblemWithHoles(Relation rel, Geometry before, Geometry after, double centimeter) {
+        List<Way> innerWays = rel.getMembers().stream()
+            .filter(m -> m.isWay() && "inner".equals(m.getRole())).map(RelationMember::getWay).toList();
+        if (innerWays.stream().anyMatch(w -> w.isIncomplete() || w.hasIncompleteNodes())) {
+            return tr("Can''t unglue, it is not completely downloaded");
+        }
+        Geometry removed = GF.createMultiPolygon(PolygonBreaker.extractPolygons(
+            PolygonBreaker.subtract(before, after, centimeter)).toArray(Polygon[]::new));
+        List<WayChainBuilder.Ring> holes = PolygonBreaker.findHoles(innerWays);
+        if (holes == null) return tr("Can''t unglue, its inner ways do not form closed rings");
+        for (WayChainBuilder.Ring hole : holes) {
+            Geometry area = PolygonBreaker.findArea(hole);
+            if (area == null) return tr("Can''t unglue, one of its inner ways crosses itself");
+            if (area.isEmpty()) continue;
+            Geometry sticksOut = OverlayNGRobust.overlay(removed, area, OverlayNG.INTERSECTION);
+            if (!sticksOut.buffer(-centimeter).isEmpty()) {
+                return tr("Can''t unglue, one of its inner ways is too close to the road");
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Returns the parts of a centerline that run along the edge of an area or outside of it. Where it
+     * also runs through the area it is not glued to it, and cutting it out would divide the area.
+     */
+    private static List<LineString> findPartsAtEdge(Way centerline, Geometry area, List<LineString> gluedSections,
+                                                    double centimeter) {
+        LineString line = GeometryUtils.wayToJtsLineString(centerline);
+        if (line == null) return List.of();
+        Geometry interior = area.buffer(-centimeter);
+        if (interior.isEmpty()
+            || OverlayNGRobust.overlay(line, interior, OverlayNG.INTERSECTION).getLength() < centimeter) return List.of(line);
+
+        LineMerger merger = new LineMerger();
+        List<Geometry> atEdge = new ArrayList<>(gluedSections);
+        atEdge.add(OverlayNGRobust.overlay(line, interior, OverlayNG.DIFFERENCE));
+        merger.add(OverlayNGRobust.union(atEdge));
+        List<LineString> parts = new ArrayList<>();
+        for (Object part : merger.getMergedLineStrings()) {
+            if (gluedSections.stream().anyMatch(section -> OverlayNGRobust.overlay((LineString) part, section.buffer(centimeter),
+                    OverlayNG.INTERSECTION).getLength() > 10 * centimeter)) {
+                parts.add(withoutStubs((LineString) part, line, area, centimeter));
+            }
+        }
+        return parts;
+    }
+
+    /**
+     * Removes what is left of a road that comes from inside the area where it meets the edge. That is
+     * hardly longer than a centimeter, but would decide the direction in which the corridor ends.
+     */
+    private static LineString withoutStubs(LineString part, LineString road, Geometry area, double centimeter) {
+        Set<Coordinate> roadPoints = new HashSet<>(List.of(road.getCoordinates()));
+        List<Coordinate> points = new ArrayList<>(List.of(part.getCoordinates()));
+        for (int end = 0; end < 2; end++) {
+            if (points.size() > 2 && !roadPoints.contains(points.get(0)) && roadPoints.contains(points.get(1))
+                    && area.getBoundary().distance(GF.createPoint(points.get(1))) < centimeter / 10
+                    && area.getBoundary().distance(GF.createPoint(points.get(0))) > centimeter / 2
+                    && area.contains(GF.createPoint(points.get(0)))) {
+                points.remove(0);
+            }
+            Collections.reverse(points);
+        }
+        return GF.createLineString(points.toArray(Coordinate[]::new));
     }
 
     // -----------------------------------------------------------------------
@@ -165,168 +319,67 @@ class PolygonUngluer {
     // -----------------------------------------------------------------------
 
     /**
-     * Returns the set of centerline ways that share at least one edge
-     * (2+ consecutive boundary nodes) with the area. Centerlines that only
-     * touch at a single node (e.g., a T-junction road) are excluded.
+     * Returns the centerline ways that share 2+ consecutive boundary nodes with the area. Centerlines
+     * that only touch at a single node (e.g., a T-junction road) are excluded.
      */
-    private static Set<Way> findEdgeSharingCenterlines(
-            List<Node> boundaryNodes, int ringSize,
-            List<Set<Way>> nodeCenterlines) {
+    private static Set<Way> findGluedWays(List<Node> boundaryNodes, int ringSize, List<Set<Way>> nodeCenterlines) {
         Set<Way> result = new LinkedHashSet<>();
         for (int i = 0; i < ringSize; i++) {
             int next = (i + 1) % ringSize;
+            if (boundaryNodes.get(i) == boundaryNodes.get(next)) continue;
             // Find centerlines present at both consecutive boundary nodes
             for (Way w : nodeCenterlines.get(i)) {
-                if (nodeCenterlines.get(next).contains(w)) {
-                    result.add(w);
-                }
+                if (nodeCenterlines.get(next).contains(w)) result.add(w);
             }
         }
         return result;
     }
 
-    // -----------------------------------------------------------------------
-    // JTS buffer + difference
-    // -----------------------------------------------------------------------
-
     /**
-     * Computes the clipped area geometry using JTS buffer/difference.
-     * For each centerline corridor, builds a half-width buffer and subtracts it
-     * from the area polygon.
-     *
-     * @return true if a valid result was produced, false otherwise
+     * Returns the sections of a centerline that run along an edge of the area. It can have more nodes there
+     * than the outline and leave the edge a little, but if it takes a detour it is not glued to that edge.
      */
-    private static boolean computeBufferedResult(Way areaWay,
-            List<UngluePlan.CenterlineCorridor> corridors,
-            List<EastNorth> resultGeometry, List<Node> resultReusedNodes) {
-
-        Polygon jtsPoly = GeometryUtils.wayToJtsPolygon(areaWay);
-        if (jtsPoly == null) return false;
-
-        // Compute centroid latitude for projection conversion
-        Coordinate centroid = jtsPoly.getCentroid().getCoordinate();
-        // In EPSG:4326, north = lat. In metric projections, use a rough conversion.
-        double centroidLat = centroid.y;
-        double metersPerUnit = org.openstreetmap.josm.data.projection.ProjectionRegistry
-            .getProjection().getMetersPerUnit();
-        if (metersPerUnit < 10) {
-            // Metric projection — centroid.y is in meters, convert to degrees roughly
-            centroidLat = 0; // use equator as fallback (metersToProjectionUnits handles cos(lat))
+    private static List<LineString> findGluedSections(List<Node> boundaryNodes, Way centerline, double halfWidth) {
+        List<Node> roadNodes = new ArrayList<>(centerline.getNodes());
+        if (centerline.isClosed()) roadNodes.addAll(centerline.getNodes().subList(1, centerline.getNodesCount()));
+        Map<Node, List<Integer>> positions = new HashMap<>();
+        for (int i = 0; i < roadNodes.size(); i++) {
+            positions.computeIfAbsent(roadNodes.get(i), k -> new ArrayList<>()).add(i);
         }
 
-        // Build corridor buffers
-        List<Geometry> buffers = new ArrayList<>();
-        for (UngluePlan.CenterlineCorridor corridor : corridors) {
-            LineString jtsLine = GeometryUtils.wayToJtsLineString(corridor.getCenterlineWay());
-            if (jtsLine == null) continue;
-
-            double halfWidth = PolygonBreaker.metersToProjectionUnits(
-                corridor.getWidthMeters() / 2.0, centroidLat);
-
-            Geometry buffer = PolygonBreaker.createCorridor(jtsLine, halfWidth);
-            if (!buffer.isEmpty()) {
-                buffers.add(buffer);
-            }
-        }
-
-        if (buffers.isEmpty()) return false;
-
-        // Union all corridor buffers
-        Geometry corridorUnion;
-        if (buffers.size() == 1) {
-            corridorUnion = buffers.get(0);
-        } else {
-            corridorUnion = CascadedPolygonUnion.union(buffers);
-        }
-
-        // Compute difference
-        Geometry result;
-        try {
-            result = jtsPoly.difference(corridorUnion);
-        } catch (Exception e) {
-            Logging.warn("Multipoly-Gone: JTS difference failed: " + e.getMessage());
-            // Try cleaning with buffer(0)
-            try {
-                result = jtsPoly.buffer(0).difference(corridorUnion.buffer(0));
-            } catch (Exception e2) {
-                Logging.warn("Multipoly-Gone: JTS difference failed after cleanup: " + e2.getMessage());
-                return false;
-            }
-        }
-
-        if (result == null || result.isEmpty()) return false;
-
-        // Extract the largest polygon from the result
-        Polygon resultPoly = extractLargestPolygon(result);
-        if (resultPoly == null) return false;
-
-        // Extract coordinates and match back to original nodes
-        Coordinate[] coords = resultPoly.getExteriorRing().getCoordinates();
-        if (coords.length < 4) return false;
-
-        // Build a lookup of original boundary nodes by position
-        List<Node> origNodes = areaWay.getNodes();
-
-        for (Coordinate coord : coords) {
-            EastNorth en = new EastNorth(coord.x, coord.y);
-            Node matched = findMatchingOriginalNode(en, origNodes);
-            resultGeometry.add(en);
-            resultReusedNodes.add(matched);
-        }
-
-        // Ensure closure
-        if (!resultGeometry.isEmpty()) {
-            EastNorth first = resultGeometry.get(0);
-            EastNorth last = resultGeometry.get(resultGeometry.size() - 1);
-            if (!GeometryUtils.isNear(first, last, 1e-10)) {
-                resultGeometry.add(first);
-                resultReusedNodes.add(resultReusedNodes.get(0));
-            }
-        }
-
-        return resultGeometry.size() >= 4;
-    }
-
-    /**
-     * Extracts the largest polygon (by area) from a JTS Geometry result.
-     */
-    private static Polygon extractLargestPolygon(Geometry geom) {
-        if (geom instanceof Polygon) {
-            return (Polygon) geom;
-        }
-
-        Polygon largest = null;
-        double largestArea = 0;
-        for (int i = 0; i < geom.getNumGeometries(); i++) {
-            Geometry sub = geom.getGeometryN(i);
-            if (sub instanceof Polygon poly) {
-                double area = poly.getArea();
-                if (area > largestArea) {
-                    largestArea = area;
-                    largest = poly;
+        List<LineString> sections = new ArrayList<>();
+        for (int i = 1; i < boundaryNodes.size(); i++) {
+            Node a = boundaryNodes.get(i - 1);
+            Node b = boundaryNodes.get(i);
+            if (a == b) continue;
+            LineString edge = GF.createLineString(new Coordinate[] {toCoordinate(a), toCoordinate(b)});
+            LineString shortest = null;
+            for (int from : positions.getOrDefault(a, List.of())) {
+                for (int to : positions.getOrDefault(b, List.of())) {
+                    LineString section = GF.createLineString(roadNodes.subList(Math.min(from, to), Math.max(from, to) + 1)
+                        .stream().map(PolygonUngluer::toCoordinate).toArray(Coordinate[]::new));
+                    if ((shortest == null || section.getLength() < shortest.getLength())
+                            && Stream.of(section.getCoordinates()).allMatch(c -> GF.createPoint(c).distance(edge) <= halfWidth)) {
+                        shortest = section;
+                    }
                 }
             }
+            if (shortest != null) sections.add(shortest);
         }
-        return largest;
+        return sections;
     }
 
-    /**
-     * Finds an original boundary node whose position matches the given EastNorth
-     * within a tight tolerance.
-     */
-    private static Node findMatchingOriginalNode(EastNorth target, List<Node> origNodes) {
-        for (Node node : origNodes) {
-            EastNorth en = node.getEastNorth();
-            if (en != null && GeometryUtils.isNear(target, en, NODE_MATCH_TOLERANCE)) {
-                return node;
-            }
-        }
-        return null;
+    private static Coordinate toCoordinate(Node n) {
+        return new Coordinate(n.getEastNorth().east(), n.getEastNorth().north());
     }
 
     // -----------------------------------------------------------------------
     // Centerline detection
     // -----------------------------------------------------------------------
+
+    static boolean isCenterlineWay(Way w) {
+        return isCenterlineWay(w, MultipolyGonePreferences.getBreakTagWidths());
+    }
 
     /**
      * Determines whether a way is a centerline linear feature (road, waterway, etc.).

@@ -1220,9 +1220,11 @@ public class MultipolyGoneDialog extends ToggleDialog
         if (isMissingNodesNear(area, ds)) {
             return tr("No plan: some ways here are missing nodes, download more data");
         }
-        if (area instanceof Relation rel && PolygonBreaker.findHoles(rel.getMembers().stream()
-                .filter(m -> m.isWay() && "inner".equals(m.getRole())).map(RelationMember::getWay).toList()) == null) {
-            return tr("Can''t break, its inner ways do not form closed rings");
+        if (area instanceof Relation rel) {
+            List<WayChainBuilder.Ring> holes = PolygonBreaker.findHoles(rel.getMembers().stream()
+                .filter(m -> m.isWay() && "inner".equals(m.getRole())).map(RelationMember::getWay).toList());
+            if (holes == null) return tr("Can''t break, its inner ways do not form closed rings");
+            if (PolygonBreaker.isHoleOdd(holes)) return tr("Can''t break, one of its inner ways crosses itself");
         }
         if (PolygonBreaker.isOnlyStoppedByTags(area, ds)) {
             String tags = PolygonBreaker.findUnclearOutlineTags(area).entrySet().stream()
@@ -1232,7 +1234,7 @@ public class MultipolyGoneDialog extends ToggleDialog
                 : tr("Sort out its outline first: {0}", tags);
         }
         if (PolygonBreaker.isOutlineOdd(area)) {
-            return tr("No plan: its outline crosses or touches itself");
+            return tr("No plan: its outline crosses itself");
         }
         return tr("No matching intersecting ways found");
     }
@@ -1269,7 +1271,7 @@ public class MultipolyGoneDialog extends ToggleDialog
         }
 
         // Check if primitives being deleted need referrer downloads
-        if (shouldDownloadBeforeBreak(freshPlan, () -> {
+        if (shouldDownloadFirst(findChangedByBreak(freshPlan), () -> {
             // Re-analyze after download: it may have shown that the area belongs to a relation
             BreakPlan postDownloadPlan = PolygonBreaker.analyze(source, ds);
             if (postDownloadPlan != null) {
@@ -1290,24 +1292,27 @@ public class MultipolyGoneDialog extends ToggleDialog
     }
 
     /**
-     * Finds primitives that the break operation will delete and checks if their
-     * referrers are downloaded. The break always deletes the source primitive,
-     * and for relations also deletes the outer way(s).
+     * Finds primitives that the break operation will delete. The break always deletes
+     * the source primitive, and for relations also deletes the outer way(s).
      */
-    private boolean shouldDownloadBeforeBreak(BreakPlan plan, Runnable fixAction) {
-        Set<OsmPrimitive> needDownload = new java.util.LinkedHashSet<>();
-        OsmPrimitive source = plan.getSource();
+    private static Set<OsmPrimitive> findChangedByBreak(BreakPlan plan) {
+        Set<OsmPrimitive> changed = new java.util.LinkedHashSet<>();
+        changed.add(plan.getSource());
+        if (plan.getSource() instanceof Relation rel) {
+            changed.addAll(rel.getMemberPrimitives(Way.class));
+        }
+        return changed;
+    }
 
-        if (!source.isReferrersDownloaded()) {
-            needDownload.add(source);
-        }
-        if (source instanceof Relation rel) {
-            for (RelationMember m : rel.getMembers()) {
-                if (m.isWay() && !m.getWay().isReferrersDownloaded()) {
-                    needDownload.add(m.getWay());
-                }
-            }
-        }
+    /**
+     * Checks if the referrers of primitives that an operation is going to delete or change
+     * are downloaded, and prompts for the download or starts it.
+     *
+     * @return true if the operation has to wait, or is not wanted
+     */
+    private boolean shouldDownloadFirst(Set<OsmPrimitive> changed, Runnable fixAction) {
+        Set<OsmPrimitive> needDownload = new java.util.LinkedHashSet<>(changed);
+        needDownload.removeIf(OsmPrimitive::isReferrersDownloaded);
 
         if (needDownload.isEmpty()) {
             return false;
@@ -1469,9 +1474,7 @@ public class MultipolyGoneDialog extends ToggleDialog
 
         UngluePlan plan = PolygonUngluer.analyze(target, ds);
         if (plan == null) {
-            unglueStatusLabel.setText(isMissingNodesNear(target, ds)
-                ? tr("No plan: some ways here are missing nodes, download more data")
-                : tr("No glued centerline segments found"));
+            unglueStatusLabel.setText(whyNoUngluePlan(target, ds));
             updateButtonState();
             return;
         }
@@ -1482,6 +1485,14 @@ public class MultipolyGoneDialog extends ToggleDialog
             unglueRunListModel.addElement(run);
         }
         updateButtonState();
+    }
+
+    private static String whyNoUngluePlan(OsmPrimitive area, DataSet ds) {
+        String problem = PolygonUngluer.whyNoPlan(area);
+        if (problem != null) return problem;
+        return isMissingNodesNear(area, ds)
+            ? tr("No plan: some ways here are missing nodes, download more data")
+            : tr("No glued centerline segments found");
     }
 
     private static boolean confirmUnglueExperimental() {
@@ -1501,12 +1512,23 @@ public class MultipolyGoneDialog extends ToggleDialog
         // Re-analyze to get fresh plan
         DataSet ds = getDataSet();
         if (ds == null) return;
-        UngluePlan freshPlan = PolygonUngluer.analyze(currentUngluePlan.getSource(), ds);
+        OsmPrimitive source = currentUngluePlan.getSource();
+        UngluePlan freshPlan = PolygonUngluer.analyze(source, ds);
         if (freshPlan == null) {
-            currentUngluePlan = null;
-            unglueStatusLabel.setText(tr("No glued centerline segments found"));
-            unglueRunListModel.clear();
-            updateButtonState();
+            showNoUngluePlan(source, ds);
+            return;
+        }
+
+        if (shouldDownloadFirst(Set.of(PolygonUngluer.findOutline(source)), () -> {
+            // Re-analyze after download: it may have shown that the outline is part of a boundary
+            UngluePlan postDownloadPlan = PolygonUngluer.analyze(source, ds);
+            if (postDownloadPlan != null) {
+                PolygonUnglueFixer.execute(postDownloadPlan);
+            } else if (currentUngluePlan != null && currentUngluePlan.getSource() == source) {
+                showNoUngluePlan(source, ds);
+            }
+            refresh();
+        })) {
             return;
         }
 
@@ -1514,11 +1536,36 @@ public class MultipolyGoneDialog extends ToggleDialog
         refresh();
     }
 
+    private void showNoUngluePlan(OsmPrimitive source, DataSet ds) {
+        currentUngluePlan = null;
+        unglueStatusLabel.setText(whyNoUngluePlan(source, ds));
+        unglueRunListModel.clear();
+        updateButtonState();
+    }
+
     private void unglueAll() {
         if (!confirmUnglueExperimental()) return;
         DataSet ds = getDataSet();
         if (ds == null) return;
 
+        List<UngluePlan> plans = findUngluePlans(ds);
+        if (plans.isEmpty()) return;
+
+        Set<OsmPrimitive> outlines = new java.util.LinkedHashSet<>();
+        plans.forEach(plan -> outlines.add(PolygonUngluer.findOutline(plan.getSource())));
+        if (shouldDownloadFirst(outlines, () -> {
+            PolygonUnglueFixer.executeAll(findUngluePlans(ds));
+            refresh();
+        })) {
+            return;
+        }
+
+        PolygonUnglueFixer.executeAll(plans);
+        refresh();
+    }
+
+    /** Finds plans for all areas with one of the configured area tags. */
+    private static List<UngluePlan> findUngluePlans(DataSet ds) {
         Set<String> areaTags = getAreaTagKeys();
         List<UngluePlan> plans = new ArrayList<>();
         for (Way w : ds.getWays()) {
@@ -1538,11 +1585,7 @@ public class MultipolyGoneDialog extends ToggleDialog
                 plans.add(plan);
             }
         }
-
-        if (plans.isEmpty()) return;
-
-        PolygonUnglueFixer.executeAll(plans);
-        refresh();
+        return plans;
     }
 
     private static Set<String> getAreaTagKeys() {
