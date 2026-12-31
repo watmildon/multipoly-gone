@@ -1204,7 +1204,7 @@ public class MultipolyGoneDialog extends ToggleDialog
         updateButtonState();
     }
 
-    private static String whyNoBreakPlan(OsmPrimitive area, DataSet ds) {
+    static String whyNoBreakPlan(OsmPrimitive area, DataSet ds) {
         Relation parent = PolygonBreaker.findParent(area);
         if (parent != null) {
             String name = parent.getDisplayName(DefaultNameFormatter.getInstance());
@@ -1213,6 +1213,9 @@ public class MultipolyGoneDialog extends ToggleDialog
             return isOutline
                 ? tr("Select its {0} instead", name)
                 : tr("Can''t break, part of {0}", name);
+        }
+        if (isPartlyDownloaded(area)) {
+            return tr("No plan: it is not completely downloaded");
         }
         if (isMissingNodesNear(area, ds)) {
             return tr("No plan: some ways here are missing nodes, download more data");
@@ -1232,6 +1235,13 @@ public class MultipolyGoneDialog extends ToggleDialog
             return tr("No plan: its outline crosses or touches itself");
         }
         return tr("No matching intersecting ways found");
+    }
+
+    /** Returns true if members of the given area, or nodes that it consists of, are not downloaded. */
+    private static boolean isPartlyDownloaded(OsmPrimitive area) {
+        if (area instanceof Way way) return way.hasIncompleteNodes();
+        return area instanceof Relation rel && (rel.hasIncompleteMembers()
+            || rel.getMemberPrimitives(Way.class).stream().anyMatch(Way::hasIncompleteNodes));
     }
 
     /**

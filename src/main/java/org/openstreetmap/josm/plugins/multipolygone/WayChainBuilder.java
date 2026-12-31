@@ -69,6 +69,7 @@ public class WayChainBuilder {
 
         // Closed ways each form their own ring
         for (Way way : ways) {
+            if (way.getNodesCount() == 0) return Optional.empty(); // not downloaded, or empty
             if (way.isClosed()) {
                 if (way.getNodesCount() < 4) return Optional.empty(); // there and back: encloses nothing
                 rings.add(new Ring(new ArrayList<>(way.getNodes()), List.of(way)));

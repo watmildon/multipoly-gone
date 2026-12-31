@@ -148,4 +148,59 @@ class MissingNodesTest {
         assertEquals(1, result.getSkipResults().size());
         assertEquals(SkipReason.DELETED_OR_INCOMPLETE_WAY, result.getSkipResults().get(0).getReason());
     }
+
+    // --- Members of the relation itself are not downloaded (issue #45) ---
+
+    /** A way known only by ID, as left behind when a relation is loaded without its members. */
+    private Way missingWay() {
+        Way w = new Way(nextMissingId++);
+        ds.addPrimitive(w);
+        assertTrue(w.isIncomplete());
+        return w;
+    }
+
+    private Way square() {
+        Node sw = node(0, 0);
+        return way(null, null, sw, node(0, 0.01), node(0.01, 0.01), node(0.01, 0), sw);
+    }
+
+    private void assertAsksForDownload(Relation mp) {
+        assertNull(PolygonBreaker.analyze(mp, ds));
+        assertNull(PolygonUngluer.analyze(mp, ds));
+        String reason = MultipolyGoneDialog.whyNoBreakPlan(mp, ds);
+        assertTrue(reason.contains("download"), reason);
+    }
+
+    @Test
+    void breakReason_innersNotDownloaded_asksForDownload() {
+        assertAsksForDownload(multipolygon(square(), missingWay(), missingWay()));
+    }
+
+    @Test
+    void breakReason_outerNotDownloaded_asksForDownload() {
+        Node a = node(0.002, 0.004);
+        Way inner = way(null, null, a, node(0.002, 0.005), node(0.003, 0.005), a);
+        assertAsksForDownload(multipolygon(missingWay(), inner));
+    }
+
+    @Test
+    void breakReason_nothingDownloaded_asksForDownload() {
+        assertAsksForDownload(multipolygon(missingWay(), missingWay()));
+    }
+
+    @Test
+    void breakReason_innerMissingAllNodes_asksForDownload() {
+        Node a = missingNode();
+        Way inner = way(null, null, a, missingNode(), missingNode(), a);
+        assertAsksForDownload(multipolygon(square(), inner));
+    }
+
+    @Test
+    void breakReason_innerWithoutNodes_isNotAClosedRing() {
+        Relation mp = multipolygon(square(), way(null, null));
+
+        assertNull(PolygonBreaker.analyze(mp, ds));
+        String reason = MultipolyGoneDialog.whyNoBreakPlan(mp, ds);
+        assertTrue(reason.contains("closed rings"), reason);
+    }
 }
