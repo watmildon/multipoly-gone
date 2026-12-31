@@ -152,14 +152,14 @@ class PolygonUngluer {
         // Stage 2: Only keep centerlines that share an edge (2+ consecutive
         // boundary nodes). A road that merely touches the area at a single
         // node (e.g., a T-junction) should NOT be buffered away.
-        double latitude = areaWay.getBBox().getCenter().lat();
-        double meter = PolygonBreaker.metersToProjectionUnits(1, latitude);
+        MapScale scale = MapScale.near(areaWay);
+        double meter = scale.toUnits(1);
         double centimeter = meter / 100;
         Set<Way> gluedWays = findGluedWays(boundaryNodes, ringSize, nodeCenterlines);
         if (gluedWays.stream().anyMatch(Way::hasIncompleteNodes)) return Result.NOT_GLUED;
         Map<Way, List<LineString>> gluedSections = new LinkedHashMap<>();
         for (Way w : gluedWays) {
-            List<LineString> sections = findGluedSections(boundaryNodes, w, getWayWidth(w, tagWidths) / 2 * meter);
+            List<LineString> sections = findGluedSections(boundaryNodes, w, getWayWidth(w, tagWidths) / 2, scale);
             if (!sections.isEmpty()) gluedSections.put(w, sections);
         }
 
@@ -179,19 +179,19 @@ class PolygonUngluer {
 
         List<Geometry> buffers = new ArrayList<>();
         for (UngluePlan.CenterlineCorridor corridor : corridors) {
-            double halfWidth = corridor.getWidthMeters() / 2.0 * meter;
+            double halfWidth = corridor.getWidthMeters() / 2.0;
             for (LineString part : findPartsAtEdge(corridor.getCenterlineWay(), inside,
                     gluedSections.get(corridor.getCenterlineWay()), centimeter)) {
-                buffers.add(PolygonBreaker.createCorridor(part, halfWidth));
+                buffers.add(PolygonBreaker.createCorridor(part, halfWidth, scale));
             }
         }
         if (buffers.isEmpty()) return Result.NOT_GLUED;
         Geometry covered = OverlayNGRobust.union(buffers);
         for (UngluePlan.CenterlineCorridor corridor : corridors) {
             // Where a road meets itself at the edge, a corner of its corridor can be missing
-            double halfWidth = corridor.getWidthMeters() / 2.0 * meter;
+            double halfWidth = corridor.getWidthMeters() / 2.0;
             for (LineString section : gluedSections.get(corridor.getCenterlineWay())) {
-                Geometry strip = PolygonBreaker.createCorridor(section, halfWidth);
+                Geometry strip = PolygonBreaker.createCorridor(section, halfWidth, scale);
                 if (!OverlayNGRobust.overlay(strip, covered, OverlayNG.DIFFERENCE).buffer(-centimeter).isEmpty()) {
                     buffers.add(strip);
                 }
@@ -339,7 +339,8 @@ class PolygonUngluer {
      * Returns the sections of a centerline that run along an edge of the area. It can have more nodes there
      * than the outline and leave the edge a little, but if it takes a detour it is not glued to that edge.
      */
-    private static List<LineString> findGluedSections(List<Node> boundaryNodes, Way centerline, double halfWidth) {
+    private static List<LineString> findGluedSections(List<Node> boundaryNodes, Way centerline, double halfWidthMeters,
+                                                      MapScale scale) {
         List<Node> roadNodes = new ArrayList<>(centerline.getNodes());
         if (centerline.isClosed()) roadNodes.addAll(centerline.getNodes().subList(1, centerline.getNodesCount()));
         Map<Node, List<Integer>> positions = new HashMap<>();
@@ -353,13 +354,15 @@ class PolygonUngluer {
             Node b = boundaryNodes.get(i);
             if (a == b) continue;
             LineString edge = GF.createLineString(new Coordinate[] {toCoordinate(a), toCoordinate(b)});
+            Geometry edgeOnGround = scale.toGround(edge);
             LineString shortest = null;
             for (int from : positions.getOrDefault(a, List.of())) {
                 for (int to : positions.getOrDefault(b, List.of())) {
                     LineString section = GF.createLineString(roadNodes.subList(Math.min(from, to), Math.max(from, to) + 1)
                         .stream().map(PolygonUngluer::toCoordinate).toArray(Coordinate[]::new));
                     if ((shortest == null || section.getLength() < shortest.getLength())
-                            && Stream.of(section.getCoordinates()).allMatch(c -> GF.createPoint(c).distance(edge) <= halfWidth)) {
+                            && Stream.of(scale.toGround(section).getCoordinates())
+                                .allMatch(c -> GF.createPoint(c).distance(edgeOnGround) <= halfWidthMeters)) {
                         shortest = section;
                     }
                 }

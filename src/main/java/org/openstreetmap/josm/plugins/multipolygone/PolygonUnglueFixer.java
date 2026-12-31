@@ -124,23 +124,22 @@ class PolygonUnglueFixer {
     /** Returns the nodes for the new outline: old ones, ones of neighbouring areas, and new ones. */
     private static List<Node> findNodes(UngluePlan plan, DataSet ds, Way outline) {
         List<EastNorth> points = plan.getResultGeometry();
-        double tolerance = PolygonBreaker.metersToProjectionUnits(
-            REUSE_TOLERANCE_METERS, outline.getBBox().getCenter().lat());
+        MapScale scale = MapScale.near(outline);
 
         // Each node goes to the point that it is closest to
         Map<Node, Integer> pointOfNeighbour = new HashMap<>();
         for (int i = 0; i < points.size() - 1; i++) {
             if (plan.getResultReusedNodes().get(i) != null) continue;
             EastNorth point = points.get(i);
-            for (Node node : findNeighbourNodes(ds, outline, point, tolerance)) {
-                pointOfNeighbour.merge(node, i, (was, now) -> node.getEastNorth().distance(points.get(was))
-                    <= node.getEastNorth().distance(point) ? was : now);
+            for (Node node : findNeighbourNodes(ds, outline, point, scale)) {
+                pointOfNeighbour.merge(node, i, (was, now) -> scale.distance(node.getEastNorth(), points.get(was))
+                    <= scale.distance(node.getEastNorth(), point) ? was : now);
             }
         }
         Node[] neighbours = new Node[points.size() - 1];
         pointOfNeighbour.forEach((node, i) -> {
-            if (neighbours[i] == null || node.getEastNorth().distance(points.get(i))
-                    < neighbours[i].getEastNorth().distance(points.get(i))) neighbours[i] = node;
+            if (neighbours[i] == null || scale.distance(node.getEastNorth(), points.get(i))
+                    < scale.distance(neighbours[i].getEastNorth(), points.get(i))) neighbours[i] = node;
         });
 
         List<Node> nodes = toNodes(plan, neighbours);
@@ -164,14 +163,16 @@ class PolygonUnglueFixer {
      * Finds the nodes near a position that belong to nothing but neighbouring areas. An area must not
      * be glued to another road instead, or to a tree or a building that happens to be there.
      */
-    private static List<Node> findNeighbourNodes(DataSet ds, Way outline, EastNorth position, double tolerance) {
+    private static List<Node> findNeighbourNodes(DataSet ds, Way outline, EastNorth position, MapScale scale) {
         Projection projection = ProjectionRegistry.getProjection();
         BBox bbox = new BBox();
-        bbox.add(projection.eastNorth2latlon(position.add(-tolerance, -tolerance)));
-        bbox.add(projection.eastNorth2latlon(position.add(tolerance, tolerance)));
+        double east = REUSE_TOLERANCE_METERS / scale.east;
+        double north = REUSE_TOLERANCE_METERS / scale.north;
+        bbox.add(projection.eastNorth2latlon(position.add(-east, -north)));
+        bbox.add(projection.eastNorth2latlon(position.add(east, north)));
         return ds.searchNodes(bbox).stream()
             .filter(n -> !n.isDeleted() && !n.isIncomplete() && !n.hasKeys() && !outline.containsNode(n)
-                && n.getEastNorth().distance(position) <= tolerance)
+                && scale.distance(n.getEastNorth(), position) <= REUSE_TOLERANCE_METERS)
             .filter(n -> n.getReferrers().stream().allMatch(PolygonUnglueFixer::isEdgeOfArea)
                 && n.getReferrers().stream().anyMatch(Way.class::isInstance))
             .toList();

@@ -41,7 +41,6 @@ import org.openstreetmap.josm.data.osm.OsmPrimitive;
 import org.openstreetmap.josm.data.osm.Relation;
 import org.openstreetmap.josm.data.osm.RelationMember;
 import org.openstreetmap.josm.data.osm.Way;
-import org.openstreetmap.josm.data.projection.ProjectionRegistry;
 import org.openstreetmap.josm.tools.Logging;
 
 /**
@@ -301,20 +300,18 @@ class PolygonBreaker {
         }
 
         // 4. Buffer each road chain and build corridors
-        // Compute representative latitude for projection distortion correction
-        double centroidLat = polygonWay.getBBox().getCenter().lat();
+        MapScale scale = MapScale.near(polygonWay);
 
         List<Geometry> corridorGeometries = new ArrayList<>();
         List<BreakPlan.RoadCorridor> corridors = new ArrayList<>();
 
         for (RoadChain chain : roadChains) {
             double width = getChainWidth(chain, tagWidths);
-            double halfWidth = metersToProjectionUnits(width / 2.0, centroidLat);
 
             org.locationtech.jts.geom.LineString jtsLine = chainToJtsLineString(chain);
             if (jtsLine == null) continue;
 
-            Geometry corridor = createCorridor(jtsLine, halfWidth);
+            Geometry corridor = createCorridor(jtsLine, width / 2.0, scale);
 
             if (!corridor.isEmpty()) {
                 corridorGeometries.add(corridor);
@@ -325,7 +322,7 @@ class PolygonBreaker {
         if (corridorGeometries.isEmpty()) return null;
 
         // 5. Union all corridors, and the holes: roads and holes together can divide the polygon
-        double centimeter = metersToProjectionUnits(0.01, centroidLat);
+        double centimeter = scale.toUnits(0.01);
         Geometry difference;
         try {
             List<Geometry> toRemove = new ArrayList<>(corridorGeometries);
@@ -707,33 +704,6 @@ class PolygonBreaker {
         return false;
     }
 
-    /**
-     * Converts meters to projection units, accounting for projection distortion
-     * at the given latitude.
-     *
-     * For EPSG:4326 (degrees): divides by ~111,320 m/degree.
-     * For EPSG:3857 (Web Mercator): divides by cos(lat) because Mercator
-     * stretches coordinates by 1/cos(lat) away from the equator.
-     *
-     * @param meters   distance in real-world meters
-     * @param latDeg   latitude in degrees (used for Mercator correction)
-     */
-    static double metersToProjectionUnits(double meters, double latDeg) {
-        double metersPerUnit = ProjectionRegistry.getProjection().getMetersPerUnit();
-        if (metersPerUnit < 1e-6) return meters; // already in meters
-        if (metersPerUnit < 10) {
-            // Metric projection (e.g., EPSG:3857 where metersPerUnit ≈ 1.0).
-            // Mercator projection units equal meters only at the equator;
-            // at other latitudes, 1 proj unit = cos(lat) real meters.
-            double cosLat = Math.cos(Math.toRadians(latDeg));
-            if (cosLat > 0.01) {
-                return meters / cosLat;
-            }
-        }
-        // Degree-based projection (e.g., EPSG:4326)
-        return meters / metersPerUnit;
-    }
-
     /** Meters per lane — US standard is 12 ft (3.66m); 3.5m is a conservative international default. */
     static final double METERS_PER_LANE = 3.5;
 
@@ -949,8 +919,12 @@ class PolygonBreaker {
         }
     }
 
-    /** Returns the area that a road covers, with flat ends. */
-    static Geometry createCorridor(org.locationtech.jts.geom.LineString road, double halfWidth) {
+    /** Returns the area that a road covers, with flat ends. The road and the area are in map units. */
+    static Geometry createCorridor(org.locationtech.jts.geom.LineString road, double halfWidthMeters, MapScale scale) {
+        return scale.toMap(createCorridor((org.locationtech.jts.geom.LineString) scale.toGround(road), halfWidthMeters));
+    }
+
+    private static Geometry createCorridor(org.locationtech.jts.geom.LineString road, double halfWidth) {
         BufferParameters params = new BufferParameters();
         params.setEndCapStyle(BufferParameters.CAP_FLAT);
         params.setQuadrantSegments(8);
