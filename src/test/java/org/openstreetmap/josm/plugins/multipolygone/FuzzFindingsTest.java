@@ -531,6 +531,25 @@ class FuzzFindingsTest {
         assertEquals(2, r.getMembersCount());
     }
 
+    /** The first pass took one of the four outers apart, and the next had as many left to do as before. */
+    @Test
+    void sameKindOfSplitAgain_isNotTheEnd() {
+        wood("outer", way("1,0 0,2 2,3 4,0 0,1 1,0", "highway", "residential"), "outer", way("4,1 4,1 0,3 4,1 4,1"),
+            "outer", way("1,0 1,2 1,1 1,2 1,0", "natural", "residential"),
+            "outer", way("4,2 4,2", "natural", "residential"));
+        allGone();
+    }
+
+    /** One hole is made larger first and then joined with the other. The nodes in between were left over. */
+    @Test
+    void holesJoinedInTwoSteps_leaveNoNodeBehind() {
+        Relation r = wood("outer", way("0,0 0,9 9,9 9,0 0,0"), "inner", way("1,4 1,5 2,5 3,5 4,5 4,4 3,4 2,4 1,4"),
+            "inner", way("1,3 1,4 2,4 3,4 4,4 4,3 1,3"), "inner", way("3,5 3,7 1,5", "natural", "water"));
+        allGone();
+        assertEquals(2, r.getMembersCount());
+        assertTrue(node("2,4").isDeleted());
+    }
+
     // ---- Holes and parts of a relation that is split ----
 
     /** The hole lies in the western outer. It touches the eastern one, on the edge between the two. */
@@ -547,6 +566,29 @@ class FuzzFindingsTest {
         Relation r = wood("outer", way("0,0 0,4 4,4"), "outer", way("4,4 4,0 0,0"),
             "", way("1,1 1,2 2,2"), "", way("2,2 2,1 1,1"), "inner", way("2,2 2,3 3,3 3,2 2,2"));
         assertSkipped(r, SkipReason.NESTED_OUTER_RINGS);
+    }
+
+    /** A line divides the clearing. The smaller half was turned into wood. */
+    @Test
+    void holeDividedByALine_staysWhole() {
+        Way clearing = way("1,1 1,2 1,4 3,4 3,2 3,1 1,1");
+        Relation r = wood("outer", way("0,0 0,5 5,5"), "outer", way("5,5 5,0 0,0"),
+            "inner", clearing, "inner", way("1,2 2,2.5 3,2"));
+        allGone();
+        assertEquals(3, r.getMembersCount(), "The outline can be joined up, but the line is none of our business");
+        assertEquals(6, clearing.getNodesCount() - 1);
+    }
+
+    /** The clearing runs right across the finished outer. It went along with the unfinished one. */
+    @Test
+    void holeAcrossOuterNextToUnfinishedOne_isNotFilledIn() {
+        Way finished = way("0,0 0,4 4,4 4,0 0,0");
+        Relation r = wood("outer", finished, "outer", way("0,8 0,9 1,9"), "outer", way("1,9 2,9 2,8"),
+            "inner", way("1,-1 1,5 2,5 2,-1 1,-1"));
+        MultipolygonFixer.fixRelationsUntilConvergence(MultipolygonAnalyzer.findFixableRelations(ds));
+        assertFalse(finished.hasKeys());
+        assertTrue(r.getMemberPrimitives().contains(finished));
+        assertEquals(1, ds.getRelations().size());
     }
 
     // ---- Shapes that are hard to measure ----

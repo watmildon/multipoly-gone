@@ -47,6 +47,8 @@ final class MapSnapshot {
     private final List<double[]> lattice = new ArrayList<>();
     private final Map<OsmPrimitive, State> before = new LinkedHashMap<>();
     private final List<Area> areasBefore;
+    /** The ground in closed holes of relations whose shape is not well defined, for example because of a loose way. */
+    private final Map<Relation, BitSet> holesBefore = new LinkedHashMap<>();
     private final String text;
 
     MapSnapshot(DataSet ds) {
@@ -70,6 +72,9 @@ final class MapSnapshot {
             }
         }
         areasBefore = areas();
+        for (Area area : areasBefore) {
+            if (area.primitive instanceof Relation r && area.points == null) holesBefore.put(r, insideHoles(r));
+        }
         text = describe();
     }
 
@@ -274,6 +279,12 @@ final class MapSnapshot {
             if (gained > 0) damage.add("area gained: " + tags + " at " + gained + " points");
             if (twice > 0) damage.add("area mapped twice: " + tags + " at " + twice + " points");
         }
+        for (Area area : now) {
+            BitSet holes = holesBefore.get(area.primitive);
+            if (holes != null && area.points != null && holes.intersects(area.points)) {
+                damage.add("hole filled in: " + name(area.primitive));
+            }
+        }
         Map<OsmPrimitive, Area> byPrimitive = areasBefore.stream().collect(Collectors.toMap(Area::primitive, a -> a));
         for (Area area : now) {
             Area was = byPrimitive.get(area.primitive);
@@ -289,6 +300,29 @@ final class MapSnapshot {
                 damage.add("relation that must stay whole covers less than before: " + name(r));
             }
         }
+    }
+
+    /** The points in closed holes that no outer within the hole covers again. Empty if the outers have loose ends. */
+    private BitSet insideHoles(Relation r) {
+        Set<Way> outers = new HashSet<>();
+        BitSet points = new BitSet();
+        for (RelationMember m : r.getMembers()) {
+            if (!m.isWay()) continue;
+            Way w = m.getWay();
+            if (!"inner".equals(m.getRole())) {
+                outers.add(w);
+            } else if (w.isClosed() && !w.isIncomplete() && !w.hasIncompleteNodes()) {
+                points.or(inside(List.of(w)));
+            }
+        }
+        List<List<Way>> outerShapes = shapes(outers);
+        if (outerShapes == null) return new BitSet();
+        int[] depth = new int[STEPS * STEPS];
+        outerShapes.forEach(shape -> inside(shape).stream().forEach(i -> depth[i]++));
+        for (int i = 0; i < depth.length; i++) {
+            if (depth[i] > 1) points.clear(i);
+        }
+        return points;
     }
 
     /** How often each point is covered by something with all the tags, or null if a shape is not well defined. */

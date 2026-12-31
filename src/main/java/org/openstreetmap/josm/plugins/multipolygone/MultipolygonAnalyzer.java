@@ -808,6 +808,12 @@ public class MultipolygonAnalyzer {
             inseparable |= outerRingsPerComp.get(c) != null && allInnerRings.get(c).getRings().stream()
                 .anyMatch(inner -> findOutersWithHole(inner.getNodes(), ringToComp.keySet()).isEmpty());
         }
+        if (!unbuildableComps.isEmpty()) {
+            // A hole that sticks out of one outer is not a hole in another that is unfinished
+            inseparable |= allInnerRings.stream().flatMap(inners -> inners.getRings().stream()).anyMatch(inner ->
+                findContainingRing(inner.getNodes(), ringToComp.keySet()) == null
+                && ringToComp.keySet().stream().anyMatch(outer -> FixVerifier.overlap(outer.getNodes(), inner.getNodes())));
+        }
         if (inseparable) {
             SkipReason[] skipOut = new SkipReason[1];
             FixPlan plan = analyzeSingleRelation(relation,
@@ -1937,6 +1943,9 @@ public class MultipolygonAnalyzer {
         double area1 = Math.abs(GeometryUtils.computeSignedArea(candidate1));
         double area2 = Math.abs(GeometryUtils.computeSignedArea(candidate2));
         List<Node> chosen = (area1 >= area2) ? candidate1 : candidate2;
+        // A way that runs through the hole does not enlarge it, but would cut off the smaller part
+        if (Math.max(area1, area2) < Math.abs(GeometryUtils.computeSignedArea(ringNodes))
+            || FixVerifier.cross(chosen, ringNodes)) return null;
 
         List<Way> sourceWays = new ArrayList<>(ring.getSourceWays());
         sourceWays.add(openWay);

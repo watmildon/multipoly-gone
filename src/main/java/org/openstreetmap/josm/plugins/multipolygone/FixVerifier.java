@@ -383,11 +383,15 @@ class FixVerifier {
         return inside;
     }
 
+    /**
+     * Always joins the same parts in the same order. Otherwise the last digits can differ, and JTS
+     * can then find large differences between two areas that are the same.
+     */
     private static Geometry union(List<Geometry> parts) {
         if (parts.isEmpty()) return GF.createPolygon();
         if (parts.size() == 1) return parts.get(0);
         return OverlayNGRobust.union(GF.buildGeometry(
-            parts.stream().flatMap(FixVerifier::polygonsIn).collect(Collectors.toList())));
+            parts.stream().flatMap(FixVerifier::polygonsIn).map(Geometry::norm).sorted().collect(Collectors.toList())));
     }
 
     private static java.util.stream.Stream<Geometry> polygonsIn(Geometry g) {

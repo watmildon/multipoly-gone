@@ -41,13 +41,10 @@ class LeftAloneTest {
     void createMap() {
         UndoRedoHandler.getInstance().clean();
         addGood(10);
-        // The analyzer gets this one wrong: an open way that is listed twice, and holes that fill
-        // the outer up. If that is ever put right, this needs another relation that fails.
-        Way twice = way("0,0 0,1");
-        bad = wood("outer", twice, "outer", twice, "outer", way("0,1 0,2"), "outer", way("0,2 1,2"),
-            "outer", way("1,1 1,2"), "outer", way("1,0 1,1"), "outer", way("0,0 1,0"),
-            "outer", way("2,5 2,6 3,6 4,6 5,6 5,5 4,5 3,5 2,5"),
-            "inner", way("0,0 0,1 1,1 1,0 0,0"), "inner", way("0,1 0,2 1,2 1,1 0,1"));
+        // The analyzer gets this one wrong: an outline that crosses itself, and a hole that crosses
+        // the outline. If that is ever put right, this needs another relation that fails.
+        bad = wood("outer", way("4,1 1,4 0,0 2,1 3,4 4,1"), "inner", way("1,1 1,2 2,2 2,1 1,1"),
+            "inner", way("4,4 1,3 3,2 3,0 4,4"));
         addGood(10);
     }
 
@@ -94,7 +91,7 @@ class LeftAloneTest {
         assertEquals(Set.of(bad), leftAlone.keySet());
         assertTrue(leftAlone.get(bad).contains("the area covered by"), leftAlone.get(bad));
         assertFalse(bad.isDeleted());
-        assertEquals(10, bad.getMembersCount());
+        assertEquals(3, bad.getMembersCount());
         assertTrue(good.stream().allMatch(Relation::isDeleted), "The others should be fixed");
         assertEquals(List.of(), before.findDamage());
         UndoRedoHandler.getInstance().undo();

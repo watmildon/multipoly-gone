@@ -27,6 +27,7 @@ import org.openstreetmap.josm.data.osm.AbstractPrimitive;
 import org.openstreetmap.josm.data.osm.DataSet;
 import org.openstreetmap.josm.data.osm.Node;
 import org.openstreetmap.josm.data.osm.OsmPrimitive;
+import org.openstreetmap.josm.data.osm.PrimitiveId;
 import org.openstreetmap.josm.data.osm.Relation;
 import org.openstreetmap.josm.data.osm.RelationMember;
 import org.openstreetmap.josm.data.osm.Way;
@@ -461,10 +462,10 @@ public class MultipolygonFixer {
         return leftAlone;
     }
 
-    /** With the number of members, because the same can be left to do for another member. */
+    /** With the members, because the same can be left to do for other ones. */
     private static Set<String> describe(List<FixPlan> plans) {
         return plans.stream().map(plan -> plan.getRelation().getUniqueId() + " "
-                + plan.getRelation().getMembersCount() + " " + plan.getDescription())
+                + plan.getRelation().getMemberPrimitivesList().stream().map(OsmPrimitive::getUniqueId).collect(Collectors.toList()) + " " + plan.getDescription())
             .collect(Collectors.toSet());
     }
 
@@ -606,6 +607,8 @@ public class MultipolygonFixer {
     private static void deleteUnusedNodes(DataSet ds, List<Command> commands, Set<Way> deletedWays,
             Set<String> insignificantTags) {
         Set<Node> needed = new HashSet<>();
+        // A way can be changed more than once, and only how it ends up counts
+        Map<PrimitiveId, List<Node>> changedWays = new HashMap<>();
         Set<OsmPrimitive> losingNodes = new LinkedHashSet<>(deletedWays);
         for (Command cmd : commands) {
             if (cmd instanceof AddCommand) {
@@ -613,10 +616,11 @@ public class MultipolygonFixer {
                     if (added instanceof Way w) needed.addAll(w.getNodes());
                 }
             } else if (cmd instanceof ChangeCommand change && change.getNewOsmPrimitive() instanceof Way w) {
-                needed.addAll(w.getNodes());
+                changedWays.put(w.getPrimitiveId(), w.getNodes());
                 losingNodes.add(ds.getPrimitiveById(w.getPrimitiveId()));
             }
         }
+        changedWays.values().forEach(needed::addAll);
         commands.removeIf(cmd -> cmd instanceof AddCommand && cmd.getParticipatingPrimitives().stream()
             .allMatch(p -> p instanceof Node && !needed.contains(p)));
 

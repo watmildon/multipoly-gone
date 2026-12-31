@@ -314,6 +314,9 @@ class PolygonBreaker {
 
         // 7. Extract result polygons
         List<Polygon> resultJtsPolygons = extractPolygons(difference);
+        // Where a road meets a corner of the area or of a hole, rounding can leave specks
+        double centimeter = metersToProjectionUnits(0.01, centroidLat);
+        resultJtsPolygons.removeIf(piece -> piece.getArea() < centimeter * centimeter);
         if (resultJtsPolygons.size() < 2) return null; // no actual split
 
         // 8. Convert to BreakPlan with node reuse and arc simplification
@@ -410,15 +413,30 @@ class PolygonBreaker {
         return crossed;
     }
 
+    /** Rounding can give the same point twice in a row, which counts only once. */
     private static BreakPlan.ResultRing toResultRing(Coordinate[] coords, List<Node> originalNodes) {
         List<EastNorth> points = new ArrayList<>();
         List<Node> reusedNodes = new ArrayList<>();
-        for (Coordinate c : coords) {
-            EastNorth en = new EastNorth(c.x, c.y);
+        for (int i = 0; i < coords.length - 1; i++) {
+            EastNorth en = new EastNorth(coords[i].x, coords[i].y);
+            Node node = findMatchingNode(en, originalNodes);
+            int last = points.size() - 1;
+            if (last >= 0 && isSamePoint(en, node, points.get(last), reusedNodes.get(last))) continue;
             points.add(en);
-            reusedNodes.add(findMatchingNode(en, originalNodes));
+            reusedNodes.add(node);
         }
+        int last = points.size() - 1;
+        if (last > 0 && isSamePoint(points.get(0), reusedNodes.get(0), points.get(last), reusedNodes.get(last))) {
+            points.remove(last);
+            reusedNodes.remove(last);
+        }
+        points.add(points.get(0));
+        reusedNodes.add(reusedNodes.get(0));
         return new BreakPlan.ResultRing(points, reusedNodes);
+    }
+
+    private static boolean isSamePoint(EastNorth a, Node nodeA, EastNorth b, Node nodeB) {
+        return nodeA != null && nodeA == nodeB || isSamePoint(a, b);
     }
 
     // -----------------------------------------------------------------------
@@ -967,15 +985,15 @@ class PolygonBreaker {
      * within a small tolerance, or returns null if no match.
      */
     private static Node findMatchingNode(EastNorth point, List<Node> originalNodes) {
-        double tol = 1e-8; // tight tolerance for coordinate matching
         for (Node n : originalNodes) {
-            EastNorth en = n.getEastNorth();
-            if (Math.abs(en.east() - point.east()) < tol
-                && Math.abs(en.north() - point.north()) < tol) {
-                return n;
-            }
+            if (isSamePoint(n.getEastNorth(), point)) return n;
         }
         return null;
+    }
+
+    private static boolean isSamePoint(EastNorth a, EastNorth b) {
+        double tol = 1e-8; // tight tolerance for coordinate matching
+        return Math.abs(a.east() - b.east()) < tol && Math.abs(a.north() - b.north()) < tol;
     }
 
     // -----------------------------------------------------------------------
