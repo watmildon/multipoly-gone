@@ -178,6 +178,28 @@ class UnglueFindingsTest {
         assertNoPlan(null, forest);
     }
 
+    /** The outline goes on to 0,8 and straight back. Without that it runs along the southern road as well. */
+    @Test
+    void roadBesideASpike_isPulledOffAtOnce() {
+        Way forest = forest("0,0 0,8 0,4 8,4 8,0 0,0");
+        road(10, "0,0 8,0");
+        road(10, "0,0 0,4");
+        unglue(forest);
+        assertSouthernEdge(5 * METRE, forest);
+        assertEquals((8 - 5 * METRE) * (4 - 5 * METRE), area(forest), 0.001);
+        assertNull(PolygonUngluer.analyze(forest, ds), "nothing is left to do");
+    }
+
+    /** The same, but it is the only road at the edge. */
+    @Test
+    void onlyRoadIsBesideASpike_isPulledOff() {
+        Way forest = forest("0,0 0,8 0,4 8,4 8,0 0,0");
+        road(10, "0,0 0,4");
+        unglue(forest);
+        assertEquals(8 * 4 - 5 * METRE * 4, area(forest), 0.001);
+        assertNull(PolygonUngluer.analyze(forest, ds), "nothing is left to do");
+    }
+
     private static double area(Way way) {
         return GeometryUtils.wayToJtsPolygon(way).getArea() * 1e6;
     }

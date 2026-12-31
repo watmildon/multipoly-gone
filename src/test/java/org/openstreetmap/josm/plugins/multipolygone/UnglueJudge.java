@@ -19,6 +19,7 @@ import java.util.Set;
 
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Geometry;
+import org.locationtech.jts.geom.Point;
 import org.locationtech.jts.geom.util.GeometryFixer;
 import org.openstreetmap.josm.data.coor.LatLon;
 import org.openstreetmap.josm.data.osm.Node;
@@ -76,7 +77,8 @@ final class UnglueJudge {
             }
             // An edge between two nodes of the same road counts as glued as well, even if the road takes a detour
             boolean almost = map.outline.getNodePairs(false).stream()
-                .anyMatch(pair -> road.containsNode(pair.a) && road.containsNode(pair.b));
+                .anyMatch(pair -> road.containsNode(pair.a) && road.containsNode(pair.b))
+                || runsAlongEdge(road);
             if (isGlued || almost) roads.addAll(Ground.roundSegmentAreas(road, (width / 2 * 1.02 + TOLERANCE) * metre));
             if (isGlued || almost) exact.addAll(Ground.segmentAreas(road, width / 2 * metre));
             if (isGlued) glued.add(road);
@@ -84,6 +86,16 @@ final class UnglueJudge {
         gluedRoads = union(roads);
         exactRoads = union(exact);
         gluedSegments = union(parts);
+    }
+
+    /** Returns true for a road beside a spike of the outline: without the spike, the edge is glued to it as well. */
+    private boolean runsAlongEdge(Way road) {
+        Geometry edge = inside.getBoundary().buffer(0.01 * metre);
+        for (int i = 1; i < road.getNodesCount(); i++) {
+            if (map.outline.containsNode(road.getNode(i - 1)) && map.outline.containsNode(road.getNode(i))
+                && edge.covers(Ground.line(road.getNode(i - 1), road.getNode(i)))) return true;
+        }
+        return false;
     }
 
     private static Set<Set<Node>> segments(Way way) {
@@ -204,11 +216,13 @@ final class UnglueJudge {
             if (n.getReferrers().stream().anyMatch(r -> r.hasKey("building"))) problems.add("outline uses a corner of a building");
         }
         if (outlineOdd) return;
-        // The tip of a spike is not on the edge of anything
-        Geometry edge = inside.buffer(-0.02 * metre).buffer(0.02 * metre);
+        // The tip of a spike, or of a slit without any width, is not on the edge of anything
+        Geometry withoutSpikes = inside.buffer(-0.02 * metre);
+        Geometry edgeWithoutSlits = inside.buffer(0.02 * metre).getBoundary();
         for (Node n : old) {
-            if (GF.createPoint(coordinate(n)).distance(edge) > 0.5 * metre) continue;
-            if (!outline.containsNode(n) && GF.createPoint(coordinate(n)).distance(gluedRoads) > metre) {
+            Point position = GF.createPoint(coordinate(n));
+            if (position.distance(withoutSpikes) > 0.5 * metre || position.distance(edgeWithoutSlits) > 0.5 * metre) continue;
+            if (!outline.containsNode(n) && position.distance(gluedRoads) > metre) {
                 problems.add("outline has lost node " + n.getUniqueId());
             }
         }

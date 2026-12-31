@@ -12,6 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.locationtech.jts.algorithm.Area;
@@ -70,6 +71,30 @@ class PolygonUngluer {
         }
     }
 
+    /** Two nodes that follow each other in an outline. The direction does not matter. */
+    private record Edge(Node a, Node b) {
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Edge e && (a == e.a && b == e.b || a == e.b && b == e.a);
+        }
+
+        @Override
+        public int hashCode() {
+            return a.hashCode() + b.hashCode();
+        }
+    }
+
+    /** Returns the edges between nodes that follow each other, but not to points without a node (null). */
+    private static Set<Edge> findEdges(List<Node> nodes) {
+        Set<Edge> edges = new LinkedHashSet<>();
+        for (int i = 1; i < nodes.size(); i++) {
+            Node a = nodes.get(i - 1);
+            Node b = nodes.get(i);
+            if (a != null && b != null && a != b) edges.add(new Edge(a, b));
+        }
+        return edges;
+    }
+
     /**
      * Analyzes whether the given primitive has boundary nodes glued to centerline features.
      *
@@ -119,9 +144,7 @@ class PolygonUngluer {
         List<MultipolyGonePreferences.BreakTagWidth> tagWidths =
             MultipolyGonePreferences.getBreakTagWidths();
 
-        // Get boundary nodes (exclude closure duplicate: last == first)
         List<Node> boundaryNodes = areaWay.getNodes();
-        int ringSize = boundaryNodes.size() - 1; // closed way repeats first node
 
         // Collect the set of ways that are part of this area (to exclude from centerline search)
         Set<Way> areaWays = new HashSet<>();
@@ -134,20 +157,9 @@ class PolygonUngluer {
 
         // Stage 1: Centerline detection
         // For each boundary node, find which centerline ways it belongs to
-        List<Set<Way>> nodeCenterlines = new ArrayList<>(ringSize);
-        for (int i = 0; i < ringSize; i++) {
-            Node node = boundaryNodes.get(i);
-            Set<Way> centerlines = new LinkedHashSet<>();
-            for (OsmPrimitive referrer : node.getReferrers()) {
-                if (!(referrer instanceof Way w)) continue;
-                if (areaWays.contains(w)) continue;
-                if (w.isDeleted() || w.isIncomplete()) continue;
-                if (isCenterlineWay(w, tagWidths)) {
-                    centerlines.add(w);
-                }
-            }
-            nodeCenterlines.add(centerlines);
-        }
+        Map<Node, Set<Way>> nodeCenterlines = findCenterlines(boundaryNodes, areaWays, tagWidths);
+        Set<Way> seen = new HashSet<>();
+        if (nodeCenterlines.values().stream().flatMap(Set::stream).allMatch(seen::add)) return Result.NOT_GLUED;
 
         // Stage 2: Only keep centerlines that share an edge (2+ consecutive
         // boundary nodes). A road that merely touches the area at a single
@@ -155,11 +167,21 @@ class PolygonUngluer {
         MapScale scale = MapScale.near(areaWay);
         double meter = scale.toUnits(1);
         double centimeter = meter / 100;
-        Set<Way> gluedWays = findGluedWays(boundaryNodes, ringSize, nodeCenterlines);
+        Polygon outerRing = GeometryUtils.wayToJtsPolygon(areaWay);
+        Geometry inside = outerRing == null ? null : PolygonBreaker.findArea(outerRing);
+        Set<Edge> edges = findEdges(boundaryNodes);
+        if (inside != null) {
+            // Without a spike or a slit, which the new outline will not have, two other nodes can follow each other
+            for (Polygon part : PolygonBreaker.extractPolygons(PolygonBreaker.subtract(inside, GF.createPolygon(), centimeter))) {
+                edges.addAll(findEdges(PolygonBreaker.toResultRing(
+                    part.getExteriorRing().getCoordinates(), boundaryNodes, centimeter).reusedNodes));
+            }
+        }
+        Set<Way> gluedWays = findGluedWays(edges, nodeCenterlines);
         if (gluedWays.stream().anyMatch(Way::hasIncompleteNodes)) return Result.NOT_GLUED;
         Map<Way, List<LineString>> gluedSections = new LinkedHashMap<>();
         for (Way w : gluedWays) {
-            List<LineString> sections = findGluedSections(boundaryNodes, w, getWayWidth(w, tagWidths) / 2, scale);
+            List<LineString> sections = findGluedSections(edges, w, getWayWidth(w, tagWidths) / 2, scale);
             if (!sections.isEmpty()) gluedSections.put(w, sections);
         }
 
@@ -173,8 +195,6 @@ class PolygonUngluer {
         }
 
         // Stage 3: JTS buffer + difference
-        Polygon outerRing = GeometryUtils.wayToJtsPolygon(areaWay);
-        Geometry inside = outerRing == null ? null : PolygonBreaker.findArea(outerRing);
         if (inside == null) return Result.of(tr("Can''t unglue, its outline crosses itself"));
 
         List<Geometry> buffers = new ArrayList<>();
@@ -318,18 +338,28 @@ class PolygonUngluer {
     // Glued segment detection
     // -----------------------------------------------------------------------
 
+    /** Returns the centerline ways that each node belongs to, except for those that are part of the area. */
+    private static Map<Node, Set<Way>> findCenterlines(List<Node> nodes, Set<Way> areaWays,
+                                                       List<MultipolyGonePreferences.BreakTagWidth> tagWidths) {
+        Map<Node, Set<Way>> result = new HashMap<>();
+        for (Node node : nodes) {
+            result.computeIfAbsent(node, n -> n.getReferrers().stream()
+                .filter(Way.class::isInstance).map(Way.class::cast)
+                .filter(w -> !areaWays.contains(w) && !w.isDeleted() && !w.isIncomplete() && isCenterlineWay(w, tagWidths))
+                .collect(Collectors.toCollection(LinkedHashSet::new)));
+        }
+        return result;
+    }
+
     /**
      * Returns the centerline ways that share 2+ consecutive boundary nodes with the area. Centerlines
      * that only touch at a single node (e.g., a T-junction road) are excluded.
      */
-    private static Set<Way> findGluedWays(List<Node> boundaryNodes, int ringSize, List<Set<Way>> nodeCenterlines) {
+    private static Set<Way> findGluedWays(Set<Edge> edges, Map<Node, Set<Way>> nodeCenterlines) {
         Set<Way> result = new LinkedHashSet<>();
-        for (int i = 0; i < ringSize; i++) {
-            int next = (i + 1) % ringSize;
-            if (boundaryNodes.get(i) == boundaryNodes.get(next)) continue;
-            // Find centerlines present at both consecutive boundary nodes
-            for (Way w : nodeCenterlines.get(i)) {
-                if (nodeCenterlines.get(next).contains(w)) result.add(w);
+        for (Edge edge : edges) {
+            for (Way w : nodeCenterlines.get(edge.a)) {
+                if (nodeCenterlines.get(edge.b).contains(w)) result.add(w);
             }
         }
         return result;
@@ -339,7 +369,7 @@ class PolygonUngluer {
      * Returns the sections of a centerline that run along an edge of the area. It can have more nodes there
      * than the outline and leave the edge a little, but if it takes a detour it is not glued to that edge.
      */
-    private static List<LineString> findGluedSections(List<Node> boundaryNodes, Way centerline, double halfWidthMeters,
+    private static List<LineString> findGluedSections(Set<Edge> edges, Way centerline, double halfWidthMeters,
                                                       MapScale scale) {
         List<Node> roadNodes = new ArrayList<>(centerline.getNodes());
         if (centerline.isClosed()) roadNodes.addAll(centerline.getNodes().subList(1, centerline.getNodesCount()));
@@ -349,15 +379,12 @@ class PolygonUngluer {
         }
 
         List<LineString> sections = new ArrayList<>();
-        for (int i = 1; i < boundaryNodes.size(); i++) {
-            Node a = boundaryNodes.get(i - 1);
-            Node b = boundaryNodes.get(i);
-            if (a == b) continue;
-            LineString edge = GF.createLineString(new Coordinate[] {toCoordinate(a), toCoordinate(b)});
-            Geometry edgeOnGround = scale.toGround(edge);
+        for (Edge edge : edges) {
+            Geometry edgeOnGround = scale.toGround(
+                GF.createLineString(new Coordinate[] {toCoordinate(edge.a), toCoordinate(edge.b)}));
             LineString shortest = null;
-            for (int from : positions.getOrDefault(a, List.of())) {
-                for (int to : positions.getOrDefault(b, List.of())) {
+            for (int from : positions.getOrDefault(edge.a, List.of())) {
+                for (int to : positions.getOrDefault(edge.b, List.of())) {
                     LineString section = GF.createLineString(roadNodes.subList(Math.min(from, to), Math.max(from, to) + 1)
                         .stream().map(PolygonUngluer::toCoordinate).toArray(Coordinate[]::new));
                     if ((shortest == null || section.getLength() < shortest.getLength())
