@@ -400,11 +400,83 @@ class FuzzFindingsTest {
         assertSkipped(r, SkipReason.NESTED_OUTER_RINGS);
     }
 
+    /** The same with a pond, which is a proper hole. That kept the mistake from being noticed. */
+    @Test
+    void holeWithoutRoleNextToPond_isLeftAlone() {
+        Way shared = way("0,0 0,4");
+        relation("boundary", "boundary", "administrative", "outer", shared, "outer", way("0,4 -4,4 -4,0 0,0"));
+        Relation r = relation("boundary", "natural", "wood", "outer", shared, "outer", way("0,4 4,4 4,0 0,0"),
+            "", way("0,0 1,2"), "", way("1,2 2,1 0,0"), "inner", way("2,2 2,3 3,3 3,2 2,2", "natural", "water"));
+        assertSkipped(r, SkipReason.NESTED_OUTER_RINGS);
+    }
+
+    /** The outline seemed to have loose ends, and the holes that touch those were taken for parts of it. */
+    @Test
+    void holesNextToWayListedTwice_stayHoles() {
+        Way twice = way("0,0 0,1");
+        wood("outer", twice, "outer", twice, "outer", way("0,1 0,2"), "outer", way("0,2 1,2"),
+            "outer", way("1,1 1,2"), "outer", way("1,0 1,1"), "outer", way("0,0 1,0"),
+            "outer", way("0,4 0,5 1,5 1,4 0,4"),
+            "inner", way("0,0 0,1 1,1 1,0 0,0"), "inner", way("0,1 0,2 1,2 1,1 0,1"));
+        allGone();
+        assertEquals(1, woods().size());
+    }
+
+    /** Nothing is left of the area. In the end, one way was its outer and its inner. */
+    @Test
+    void holeThatIsTheWholeOutline_isLeftAlone() {
+        Relation r = wood("outer", way("0,0 0,2 2,2"), "outer", way("2,2 2,0 0,0"), "inner", way("0,0 0,2 2,2 2,0 0,0"));
+        assertSkipped(r, SkipReason.OUTER_IS_ALSO_INNER);
+    }
+
     /** The hole moved from the outer that crosses itself to the other one, when the first was cut up. */
     @Test
     void holeInTwoOuters_staysWhereItIs() {
         wood("outer", way("1,4 3,3 0,2 1,1 4,0 1,4"), "inner", way("1,2 3,1 2,2 1,2"),
             "outer", way("4,3 0,2 0,0 4,3", "natural", "scrub"));
+        allGone();
+    }
+
+    // ---- Mapping that makes no sense ----
+
+    /** An outer that encloses nothing, with a hole of its own. Split off, the hole was gone from the wood. */
+    @Test
+    void outerThatEnclosesNothing_isLeftAlone() {
+        Relation r = wood("outer", way("0,0 0,5 5,5 5,0 0,0"), "outer", way("0,0 1,1 0,0"), "outer", way("2,2 3,2 2,2"),
+            "inner", way("2,2 2,3 3,3 3,2 2,2"));
+        assertSkipped(r, SkipReason.WAY_RUNS_BACK);
+    }
+
+    /** The hole has a spike into the western outer, so it seemed to belong there. */
+    @Test
+    void holeWithASpikeIntoAnotherOuter_isLeftAlone() {
+        Relation r = wood("outer", way("0,3 0,4 4,4 4,3 0,3"), "outer", way("0,1 4,2 0,3 0,1"),
+            "inner", way("3,2 1,4 0,3 2,4 2,3 3,2"));
+        assertSkipped(r, SkipReason.WAY_RUNS_BACK);
+    }
+
+    /** Each click cut it up in another way, or not at all. */
+    @Test
+    void outlineThatRunsBackAlongItself_isNotCutUp() {
+        Relation r = relation("boundary", "natural", "wood", "outer", way("1,0 4,2 0,1 3,0 0,1 1,1 1,0"));
+        assertSkipped(r, SkipReason.BOUNDARY_NO_OPS);
+    }
+
+    /** Two outers overlap, and the hole covers some of both. One of them left with ground that the hole takes away. */
+    @Test
+    void holeInOverlappingOuters_isLeftAlone() {
+        Relation r = wood("outer", way("1,1 1,2 1,3 1,4 2,4 3,4 3,3 3,2 3,1 2,1 1,1"),
+            "outer", way("2,3 2,4 3,4 4,4 4,3 3,3 2,3"),
+            "inner", way("2,1 2,2 2,3 2,4 3,4 4,4 4,3 4,2 4,1 3,1 2,1"),
+            "outer", way("3,1 3,2 3,3 4,3 4,2 4,1 3,1"));
+        assertSkipped(r, SkipReason.OUTERS_OVERLAP);
+    }
+
+    /** Two ways that are nothing but the same node were replaced by each other over and over. */
+    @Test
+    void waysWithoutASegment_areNoDuplicates() {
+        wood("outer", way("0,0 0,2 2,2 2,0 0,0"), "inner", way("1,1 1,1 1,1"));
+        wood("outer", way("0,4 0,6 2,6 2,4 0,4"), "inner", way("1,1 1,1 1,1"));
         allGone();
     }
 
