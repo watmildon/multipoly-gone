@@ -74,11 +74,13 @@ class BreakRoadLoopTest {
     }
 
     private static Polygon toPolygon(Way way) {
-        return GeometryUtils.nodesToJtsPolygon(way.getNodes());
+        return new GeometryFactory().createPolygon(toCoordinates(way.getNodes().stream().map(Node::getEastNorth).toList()));
     }
 
+    /** A degree to the east is shorter than one to the north. */
     private static Coordinate[] toCoordinates(List<EastNorth> points) {
-        return points.stream().map(p -> new Coordinate(p.getX(), p.getY())).toArray(Coordinate[]::new);
+        double east = Math.cos(Math.toRadians(30.008));
+        return points.stream().map(p -> new Coordinate(p.getX() * east, p.getY())).toArray(Coordinate[]::new);
     }
 
     @Test

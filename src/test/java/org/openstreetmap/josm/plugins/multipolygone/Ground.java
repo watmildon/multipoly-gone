@@ -27,12 +27,20 @@ final class Ground {
 
     static final GeometryFactory GF = new GeometryFactory();
 
+    /** How much shorter a unit to the east is than one to the north, if the map is in degrees. */
+    private static double east = 1;
+
     private Ground() { }
 
-    /** How long a metre is near a way: longer on a Mercator map, the further away from the equator the more. */
+    /**
+     * How long a metre is near a way: longer on a Mercator map, the further away from the equator the more.
+     * Call this before anything else here, as it also sets the scale to the east.
+     */
     static double metre(Way near) {
         boolean degrees = ProjectionRegistry.getProjection().getMetersPerUnit() > 1000;
-        return degrees ? 1 / 111319.49 : 1 / Math.cos(Math.toRadians(near.getBBox().getCenter().lat()));
+        double cosine = Math.cos(Math.toRadians(near.getBBox().getCenter().lat()));
+        east = degrees ? cosine : 1;
+        return degrees ? 1 / 111319.49 : 1 / cosine;
     }
 
     /** One area for each segment of a road, all points up to a distance, but not beyond the ends. */
@@ -91,7 +99,7 @@ final class Ground {
     }
 
     static Coordinate coordinate(EastNorth en) {
-        return new Coordinate(en.east(), en.north());
+        return new Coordinate(en.east() * east, en.north());
     }
 
     static Geometry minus(Geometry a, Geometry b) {

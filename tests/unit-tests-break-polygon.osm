@@ -292,7 +292,7 @@
   </node>
   <node id='-7169' visible='true' lat='35.49804759975' lon='-106.07106792534'>
     <tag k='_test_id' v='105' />
-    <tag k='_test_node_count' v='17' />
+    <tag k='_test_node_count' v='19' />
     <tag k='_test_note' v='An area should be created here' />
   </node>
   <node id='-7170' visible='true' lat='35.51365306478' lon='-106.04109165613' />
@@ -320,7 +320,7 @@
   </node>
   <node id='-7185' visible='true' lat='35.49917185448' lon='-106.03105241803'>
     <tag k='_test_id' v='105.1' />
-    <tag k='_test_node_count' v='17' />
+    <tag k='_test_node_count' v='19' />
     <tag k='_test_note' v='An area should be created here' />
   </node>
   <node id='-7186' visible='true' lat='35.51035333811' lon='-106.03906497982' />
@@ -334,7 +334,7 @@
   <node id='-7194' visible='true' lat='35.48356523124' lon='-106.07274303981' />
   <node id='-7195' visible='true' lat='35.48750643973' lon='-106.07080528707'>
     <tag k='_test_id' v='106' />
-    <tag k='_test_node_count' v='34' />
+    <tag k='_test_node_count' v='35' />
     <tag k='_test_note' v='An area should be created here' />
   </node>
   <node id='-7196' visible='true' lat='35.47197854126' lon='-106.06062438428' />
@@ -352,7 +352,7 @@
   </node>
   <node id='-7205' visible='true' lat='35.47528223878' lon='-106.071033315'>
     <tag k='_test_id' v='106' />
-    <tag k='_test_node_count' v='38' />
+    <tag k='_test_node_count' v='39' />
     <tag k='_test_note' v='An area should be created here' />
   </node>
   <node id='-7206' visible='true' lat='35.4821280277' lon='-106.06222029328' />
@@ -370,7 +370,7 @@
   </node>
   <node id='-7215' visible='true' lat='35.48858703139' lon='-106.0296967729'>
     <tag k='_test_id' v='106.1' />
-    <tag k='_test_node_count' v='34' />
+    <tag k='_test_node_count' v='35' />
     <tag k='_test_note' v='An area should be created here' />
   </node>
   <node id='-7216' visible='true' lat='35.48325596837' lon='-106.03304369149'>
@@ -385,7 +385,7 @@
   </node>
   <node id='-7218' visible='true' lat='35.47636299478' lon='-106.02992480083'>
     <tag k='_test_id' v='106.1' />
-    <tag k='_test_node_count' v='38' />
+    <tag k='_test_node_count' v='39' />
     <tag k='_test_note' v='An area should be created here' />
   </node>
   <node id='-7219' visible='true' lat='35.49084831655' lon='-106.03996403893' />
@@ -417,7 +417,7 @@
   <node id='-7245' visible='true' lat='35.59205915526' lon='-106.04704190144' />
   <node id='-7246' visible='true' lat='35.61463810385' lon='-106.08018613173'>
     <tag k='_test_id' v='96' />
-    <tag k='_test_node_count' v='18' />
+    <tag k='_test_node_count' v='17' />
     <tag k='_test_note' v='An area should be created here' />
   </node>
   <node id='-7247' visible='true' lat='35.61459827056' lon='-106.0787710748'>
