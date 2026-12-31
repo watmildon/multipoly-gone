@@ -17,6 +17,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.openstreetmap.josm.data.osm.BBox;
 import org.openstreetmap.josm.data.osm.DataSet;
@@ -28,6 +29,7 @@ import org.openstreetmap.josm.spi.preferences.Config;
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Location;
 import org.locationtech.jts.geom.TopologyException;
+import org.locationtech.jts.algorithm.Distance;
 import org.locationtech.jts.algorithm.RayCrossingCounter;
 import org.openstreetmap.josm.data.coor.EastNorth;
 import org.openstreetmap.josm.tools.Logging;
@@ -214,7 +216,7 @@ public class MultipolygonAnalyzer {
             FixPlan dedupPlan = dedupByRelation.get(relation);
 
             if (outcome.plan != null) {
-                if (dedupPlan != null) {
+                if (dedupPlan != null && !replacesSameWay(outcome.plan, dedupPlan)) {
                     // Merge: prepend dedup ops to the per-relation plan
                     List<FixOp> merged = new ArrayList<>(dedupPlan.getOperations());
                     merged.addAll(outcome.plan.getOperations());
@@ -326,9 +328,7 @@ public class MultipolygonAnalyzer {
                     List<DuplicateWayReplacement> replacements = new ArrayList<>();
                     replacements.add(new DuplicateWayReplacement(duplicate, survivor));
                     FixOp op = new FixOp(FixOpType.DEDUPLICATE_WAYS, replacements, true);
-                    String desc = "Deduplicate: replace way " + duplicate.getUniqueId()
-                        + " with " + survivor.getUniqueId();
-                    plans.add(new FixPlan(relation, List.of(op), desc,
+                    plans.add(new FixPlan(relation, List.of(op), describe(replacements.get(0)),
                         "boundary".equals(relation.get("type"))));
                 }
             }
@@ -352,6 +352,31 @@ public class MultipolygonAnalyzer {
             || loops.stream().filter(loop -> FixVerifier.overlap(hole, loop.getNodes())).count() > 1);
     }
 
+    /**
+     * Leaves only one of several closed ways with the same outline: they are one area, with the same
+     * holes. Unlike in {@link #findDuplicateWays}, several can have tags of their own, because a way
+     * with tags stays when it leaves the relation.
+     *
+     * @return the ways that were removed, and which way stands for each of them
+     */
+    private static List<DuplicateWayReplacement> removeDuplicates(List<Way> ways) {
+        List<DuplicateWayReplacement> removed = new ArrayList<>();
+        Map<Set<Node>, List<Way>> waysByNodes = ways.stream().filter(Way::isClosed)
+            .collect(Collectors.groupingBy(way -> new HashSet<>(way.getNodes())));
+        Comparator<Way> preferred = Comparator.<Way>comparingInt(way -> wayHasOwnTags(way) ? 0 : 1)
+            .thenComparingLong(Way::getUniqueId);
+        for (List<Way> group : waysByNodes.values()) {
+            for (Way way : group) {
+                group.stream().filter(other -> MultipolygonFixer.isSameOutline(other.getNodes(), way.getNodes()))
+                    .min(preferred).filter(best -> best != way && best.getNodesCount() >= 4)
+                    .ifPresent(best -> removed.add(new DuplicateWayReplacement(way, best)));
+            }
+        }
+        removed.sort(Comparator.comparingLong(d -> d.getDuplicate().getUniqueId()));
+        removed.forEach(d -> ways.remove(d.getDuplicate()));
+        return removed;
+    }
+
     /** Finds an inner that is the same ring as an outer, which leaves nothing of the area. */
     private static Way findInnerThatIsOuter(Set<Way> outerWays, List<Way> innerWays) {
         Map<Set<Node>, Way> outersByNodes = new HashMap<>();
@@ -364,6 +389,22 @@ public class MultipolygonAnalyzer {
             if (outer != null && MultipolygonFixer.ringsMatch(outer.getNodes(), inner.getNodes())) return inner;
         }
         return null;
+    }
+
+    /** Returns true if the plan already gets rid of the duplicate, see {@link #removeDuplicates}. */
+    private static boolean replacesSameWay(FixPlan plan, FixPlan dedupPlan) {
+        Set<Way> replaced = plan.getOperations().stream()
+            .filter(op -> op.getType() == FixOpType.DEDUPLICATE_WAYS)
+            .flatMap(op -> op.getDuplicateReplacements().stream())
+            .map(DuplicateWayReplacement::getDuplicate).collect(Collectors.toSet());
+        return dedupPlan.getOperations().stream()
+            .flatMap(op -> op.getDuplicateReplacements().stream())
+            .allMatch(d -> replaced.contains(d.getDuplicate()));
+    }
+
+    private static String describe(DuplicateWayReplacement replacement) {
+        return "Deduplicate: replace way " + replacement.getDuplicate().getUniqueId()
+            + " with " + replacement.getSurvivor().getUniqueId();
     }
 
     /** Returns true if some of the ways are outers of the relation and some are inners. */
@@ -455,6 +496,23 @@ public class MultipolygonAnalyzer {
         if (same != null) {
             return AnalyzeOutcome.skip(relation, SkipReason.OUTER_IS_ALSO_INNER, "way " + same.getUniqueId());
         }
+
+        List<DuplicateWayReplacement> duplicates = removeDuplicates(outerWays);
+        duplicates.forEach(d -> outerWaySet.remove(d.getDuplicate()));
+        AnalyzeOutcome outcome = analyzeWays(relation, outerWays, innerWays, outerWaySet, innerWaySet, rng);
+        if (duplicates.isEmpty()) return outcome;
+        List<FixOp> ops = new ArrayList<>(List.of(new FixOp(FixOpType.DEDUPLICATE_WAYS, duplicates, true)));
+        String desc = duplicates.stream().map(MultipolygonAnalyzer::describe).collect(Collectors.joining(" + "));
+        if (outcome.plan != null) {
+            ops.addAll(outcome.plan.getOperations());
+            desc += " + " + outcome.plan.getDescription();
+        }
+        return AnalyzeOutcome.fix(new FixPlan(relation, ops, desc, "boundary".equals(relation.get("type"))));
+    }
+
+    private static AnalyzeOutcome analyzeWays(Relation relation, List<Way> outerWays, List<Way> innerWays,
+            Set<Way> outerWaySet, Set<Way> innerWaySet, Random rng) {
+        boolean isBoundary = "boundary".equals(relation.get("type"));
 
         if (outerWays.isEmpty()) {
             return AnalyzeOutcome.skip(relation, SkipReason.NO_OUTER_WAYS, null);
@@ -1071,6 +1129,7 @@ public class MultipolygonAnalyzer {
         // Partial mode: when some steps fail but others succeed, accumulate
         // whatever consolidation ops are possible and keep the relation alive.
         boolean partialMode = false;
+        boolean allOuterRingsKnown = true;
 
         // Try building rings from outers; if that fails, try reclassifying bridging inners
         Optional<List<WayChainBuilder.Ring>> ringsOpt = WayChainBuilder.buildRings(outerWays);
@@ -1097,8 +1156,18 @@ public class MultipolygonAnalyzer {
             }
             outerRings = partial.getRings();
             partialMode = true;
+            allOuterRingsKnown = partial.getLeftoverWays().isEmpty();
         } else {
             outerRings = ringsOpt.get();
+        }
+
+        // Skip if any outer ring is nested inside another with no inners to justify
+        // the nesting. When inners exist, defer the check until inner rings are built
+        // so we can validate the island-within-a-hole pattern (outer > inner > outer).
+        // If not all rings are known, skip this check: it could give false positives.
+        if (allOuterRingsKnown && innerWays.isEmpty() && hasNestedOuters(outerRings)) {
+            if (skipOut != null) skipOut[0] = SkipReason.NESTED_OUTER_RINGS;
+            return null;
         }
 
         // Check node limits on rings that need chaining — skip oversized rings
@@ -1107,15 +1176,6 @@ public class MultipolygonAnalyzer {
         }
         // From here on, partial mode can also be about the inners
         boolean outersComplete = !partialMode;
-
-        // Skip if any outer ring is nested inside another with no inners to justify
-        // the nesting. When inners exist, defer the check until inner rings are built
-        // so we can validate the island-within-a-hole pattern (outer > inner > outer).
-        // In partial mode, skip this check: the incomplete ring set could give false positives.
-        if (!partialMode && innerWays.isEmpty() && hasNestedOuters(outerRings)) {
-            if (skipOut != null) skipOut[0] = SkipReason.NESTED_OUTER_RINGS;
-            return null;
-        }
 
         List<FixOp> ops = new ArrayList<>();
         List<String> descParts = new ArrayList<>();
@@ -1136,6 +1196,7 @@ public class MultipolygonAnalyzer {
 
         // Check all outer rings for self-intersections and decompose
         List<DecomposedRing> decompositions = new ArrayList<>();
+        List<WayChainBuilder.Ring> holes = WayChainBuilder.buildRingsPartial(innerWays).getRings();
         for (WayChainBuilder.Ring ring : outerRings) {
             DecomposedRing decomp = SelfIntersectionDecomposer.decomposeIfSelfIntersecting(ring);
             if (decomp != null) {
@@ -1147,7 +1208,8 @@ public class MultipolygonAnalyzer {
                         break;
                     }
                 }
-                if (withinLimits && !separatesHole(innerWays, decomp)) {
+                if (withinLimits && !separatesHole(innerWays, decomp)
+                        && !changesHoles(holes, outerRings, ring, decomp.getSubRings())) {
                     decompositions.add(decomp);
                 }
             }
@@ -1318,7 +1380,8 @@ public class MultipolygonAnalyzer {
         // Extract tagged inner rings that share a contiguous edge with any outer ring
         Map<WayChainBuilder.Ring, List<WayChainBuilder.Ring>> reshapedOuters = new LinkedHashMap<>();
         List<WayChainBuilder.Ring> edgeSharingInners = reshapeOutersAround(
-            findEdgeSharingInners(outerRings, innerRings), outerRings, outersComplete, relation, reshapedOuters);
+            findEdgeSharingInners(outerRings, innerRings), innerRings, outerRings, outersComplete, relation,
+            reshapedOuters);
         if (!edgeSharingInners.isEmpty()) {
             ops.add(FixOp.extractInners(edgeSharingInners, reshapedOuters));
             outerRings.removeAll(reshapedOuters.keySet());
@@ -1972,14 +2035,21 @@ public class MultipolygonAnalyzer {
      * outer is run along the inner's other side, so that it still leaves out the inner's ground
      * (issue #25). An inner cutting right across an outer leaves it in several pieces.
      *
+     * @param holes all inners of the relation
      * @param outersComplete false if some outer ways are in none of the rings (partial mode)
      * @param reshaped filled with the outers that change, mapped to the rings that replace them
      * @return the inners that can leave; any others have to stay in the relation
      */
     private static List<WayChainBuilder.Ring> reshapeOutersAround(
-            List<WayChainBuilder.Ring> inners, List<WayChainBuilder.Ring> outerRings, boolean outersComplete,
+            List<WayChainBuilder.Ring> inners, List<WayChainBuilder.Ring> holes,
+            List<WayChainBuilder.Ring> outerRings, boolean outersComplete,
             Relation relation, Map<WayChainBuilder.Ring, List<WayChainBuilder.Ring>> reshaped) {
         List<WayChainBuilder.Ring> removable = new ArrayList<>();
+        if (inners.isEmpty()) return removable;
+        // Which outers these are holes in can depend on the shape of the outers
+        List<WayChainBuilder.Ring> holesNotInOneOuter = holes.stream()
+            .filter(hole -> findOutersWithHole(hole.getNodes(), outerRings).size() != 1)
+            .collect(Collectors.toCollection(ArrayList::new));
         for (WayChainBuilder.Ring inner : inners) {
             if (isAcrossOuters(inner, outerRings)) continue; // would have to be cut out of each of them
             WayChainBuilder.Ring outer = null;
@@ -2009,15 +2079,47 @@ public class MultipolygonAnalyzer {
                     || remaining.stream().anyMatch(way -> way.size() - 1 > MAX_WAY_NODES)) {
                 continue;
             }
+            List<Way> sourceWays = outer.getSourceWays();
+            List<WayChainBuilder.Ring> newPieces = remaining.stream()
+                .map(way -> new WayChainBuilder.Ring(way, sourceWays)).collect(Collectors.toList());
+            holesNotInOneOuter.remove(inner);
+            if (!holesNotInOneOuter.isEmpty()) {
+                List<WayChainBuilder.Ring> current = outerRings.stream()
+                    .flatMap(ring -> reshaped.getOrDefault(ring, List.of(ring)).stream()).collect(Collectors.toList());
+                if (changesHoles(holesNotInOneOuter, current, piece, newPieces)) {
+                    holesNotInOneOuter.add(inner);
+                    continue;
+                }
+            }
             List<WayChainBuilder.Ring> pieces = new ArrayList<>(reshaped.getOrDefault(outer, List.of(outer)));
             pieces.remove(piece);
-            for (List<Node> way : remaining) {
-                pieces.add(new WayChainBuilder.Ring(way, outer.getSourceWays()));
-            }
+            pieces.addAll(newPieces);
             reshaped.put(outer, pieces);
             removable.add(inner);
         }
         return removable;
+    }
+
+    /**
+     * Returns true if holes would be cut out of other ground than before when an outer is replaced by
+     * pieces of it. For example, a piece that lies inside a hole altogether counts as an island there.
+     */
+    private static boolean changesHoles(List<WayChainBuilder.Ring> holes, List<WayChainBuilder.Ring> outers,
+            WayChainBuilder.Ring outer, List<WayChainBuilder.Ring> pieces) {
+        List<WayChainBuilder.Ring> newOuters = new ArrayList<>(outers);
+        newOuters.remove(outer);
+        newOuters.addAll(pieces);
+        for (WayChainBuilder.Ring hole : holes) {
+            List<WayChainBuilder.Ring> before = findOutersWithHole(hole.getNodes(), outers);
+            List<WayChainBuilder.Ring> after = findOutersWithHole(hole.getNodes(), newOuters);
+            for (WayChainBuilder.Ring ring : newOuters) {
+                boolean wasHole = before.contains(pieces.contains(ring) ? outer : ring);
+                if (wasHole != after.contains(ring) && FixVerifier.overlap(ring.getNodes(), hole.getNodes())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Returns true if a closed way has all the tags that the relation gives to its area. */
@@ -2088,7 +2190,8 @@ public class MultipolygonAnalyzer {
 
     /**
      * Returns the outers that an inner cuts a hole in: the one that contains it, and any others
-     * that it reaches into. That is how a clearing across two adjoining parts of a wood looks.
+     * that it reaches into. That is how a clearing across two adjoining parts of a wood looks. It can
+     * also cover one of the parts completely, unlike a hole around an island, which lies in one outer.
      */
     static List<WayChainBuilder.Ring> findOutersWithHole(List<Node> innerNodes,
             Collection<WayChainBuilder.Ring> outerRings) {
@@ -2105,12 +2208,29 @@ public class MultipolygonAnalyzer {
                 }
             }
         }
+        if (containing != null || !outers.isEmpty()) {
+            List<WayChainBuilder.Ring> covered = outerRings.stream()
+                .filter(ring -> ring != containing && !outers.contains(ring) && isCovered(ring, innerNodes))
+                .collect(Collectors.toList());
+            if (!covered.isEmpty() && (containing == null || FixVerifier.cross(containing.getNodes(), innerNodes))) {
+                covered.stream()
+                    .filter(ring -> Stream.concat(outers.stream(), Stream.ofNullable(containing))
+                        .noneMatch(o -> FixVerifier.overlap(o.getNodes(), ring.getNodes())))
+                    .collect(Collectors.toList()).forEach(outers::add);
+            }
+        }
         if (containing != null) {
             outers.add(containing);
         } else if (outers.size() == 1) {
             outers.clear(); // merely sticks into one, which is not enough to tell what was meant
         }
         return outers;
+    }
+
+    /** Returns true if a hole leaves nothing of the ring. */
+    private static boolean isCovered(WayChainBuilder.Ring ring, List<Node> hole) {
+        return boundsOf(hole).bounds(boundsOf(ring.getNodes())) && FixVerifier.overlap(ring.getNodes(), hole)
+            && !FixVerifier.cross(ring.getNodes(), hole);
     }
 
     private static boolean isAcrossOuters(WayChainBuilder.Ring inner, Collection<WayChainBuilder.Ring> outerRings) {
@@ -2203,21 +2323,32 @@ public class MultipolygonAnalyzer {
         return Location.BOUNDARY;
     }
 
-    /** JTS-based point-in-polygon test. Replacement for JOSM's Geometry.nodeInsidePolygon. */
+    /**
+     * JTS-based point-in-polygon test. Replacement for JOSM's Geometry.nodeInsidePolygon.
+     * On the boundary is what lies there but for rounding: an edge moves a little if it gets a new node.
+     */
     private static int locateInPolygon(Node testNode, List<Node> polygonNodes) {
         EastNorth en = testNode.getEastNorth();
         if (en == null) return Location.EXTERIOR;
         // Counts crossings directly: building a polygon per test is slow for huge outers
-        RayCrossingCounter counter = new RayCrossingCounter(GeometryUtils.toCoord(en));
+        Coordinate point = GeometryUtils.toCoord(en);
+        double tolerance = FixVerifier.toleranceInProjection();
+        RayCrossingCounter counter = new RayCrossingCounter(point);
         Coordinate previous = GeometryUtils.toCoord(
             polygonNodes.get(polygonNodes.size() - 1).getEastNorth());
         for (Node node : polygonNodes) {
             Coordinate current = GeometryUtils.toCoord(node.getEastNorth());
             counter.countSegment(previous, current);
-            if (counter.isOnSegment()) return Location.BOUNDARY;
+            if (counter.isOnSegment() || isNear(point, previous, current, tolerance)) return Location.BOUNDARY;
             previous = current;
         }
         return counter.getLocation();
+    }
+
+    private static boolean isNear(Coordinate p, Coordinate a, Coordinate b, double tolerance) {
+        return p.x >= Math.min(a.x, b.x) - tolerance && p.x <= Math.max(a.x, b.x) + tolerance
+            && p.y >= Math.min(a.y, b.y) - tolerance && p.y <= Math.max(a.y, b.y) + tolerance
+            && Distance.pointToSegment(p, a, b) <= tolerance;
     }
 
     static String getPrimaryTag(Relation relation) {

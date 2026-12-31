@@ -461,8 +461,10 @@ public class MultipolygonFixer {
         return leftAlone;
     }
 
+    /** With the number of members, because the same can be left to do for another member. */
     private static Set<String> describe(List<FixPlan> plans) {
-        return plans.stream().map(plan -> plan.getRelation().getUniqueId() + " " + plan.getDescription())
+        return plans.stream().map(plan -> plan.getRelation().getUniqueId() + " "
+                + plan.getRelation().getMembersCount() + " " + plan.getDescription())
             .collect(Collectors.toSet());
     }
 
@@ -807,14 +809,18 @@ public class MultipolygonFixer {
                 case SPLIT_RELATION -> {
                     relationDeleted = buildCommandsForSplit(op, relation, ds, tags,
                         insignificantTags, commands, waysToCleanup, waysRetainedByPlans,
-                        taggedWays, sharedWays, survivors);
+                        taggedWays, sharedWays, survivors, membersToRemove);
                     splitHandled = true;
                 }
 
                 case DEDUPLICATE_WAYS -> {
                     for (DuplicateWayReplacement repl : op.getDuplicateReplacements()) {
-                        survivors.put(repl.getDuplicate(), repl.getSurvivor());
+                        survivors.putIfAbsent(repl.getDuplicate(), repl.getSurvivor());
                         waysToCleanup.add(repl.getDuplicate());
+                        if (relation.getMemberPrimitives().contains(repl.getSurvivor())) {
+                            // Whatever happens to that one, nothing has to take the duplicate's place
+                            membersToRemove.add(repl.getDuplicate());
+                        }
                     }
                 }
             }
@@ -935,8 +941,9 @@ public class MultipolygonFixer {
             Map<String, String> tags, Set<String> insignificantTags,
             List<Command> commands, Set<Way> waysToCleanup,
             Set<Way> waysRetainedByPlans,
-            Map<Way, Map<String, String>> taggedWays, SharedWays sharedWays, Map<Way, Way> survivors) {
-        Set<Way> waysToRemoveFromRelation = new HashSet<>();
+            Map<Way, Map<String, String>> taggedWays, SharedWays sharedWays, Map<Way, Way> survivors,
+            Set<Way> duplicates) {
+        Set<Way> waysToRemoveFromRelation = new HashSet<>(duplicates);
         Map<Way, Way> splitReplacements = new HashMap<>();
         List<List<RelationMember>> subRelationMemberLists = new ArrayList<>();
 
@@ -1208,8 +1215,7 @@ public class MultipolygonFixer {
                 if (dup.isDeleted() || surv.isDeleted()) return false;
                 if (!memberWays.contains(dup)) return false;
                 if (!dup.isClosed() || !surv.isClosed()) return false;
-                if (dup.getNodesCount() != surv.getNodesCount()) return false;
-                if (!ringsMatch(dup.getNodes(), surv.getNodes())) return false;
+                if (!isSameOutline(dup.getNodes(), surv.getNodes())) return false;
             }
         }
         return true;
@@ -1338,6 +1344,19 @@ public class MultipolygonFixer {
             }
         }
         return null;
+    }
+
+    /** Like {@link #ringsMatch}, but a node that is there twice in a row counts once. */
+    static boolean isSameOutline(List<Node> a, List<Node> b) {
+        return ringsMatch(withoutRepeats(a), withoutRepeats(b));
+    }
+
+    private static List<Node> withoutRepeats(List<Node> nodes) {
+        List<Node> result = new ArrayList<>(nodes.size());
+        for (Node node : nodes) {
+            if (result.isEmpty() || result.get(result.size() - 1) != node) result.add(node);
+        }
+        return result;
     }
 
     /**

@@ -324,6 +324,9 @@ final class MapSnapshot {
         for (RelationMember m : r.getMembers()) {
             if (m.isWay()) ("inner".equals(m.getRole()) ? inners : outers).add(m.getWay());
         }
+        // Several ways with the same outline are one outer
+        Set<Set<Set<Node>>> outlines = new HashSet<>();
+        outers.removeIf(w -> w.isClosed() && !outlines.add(segments(w.getNodes())));
         List<List<Way>> outerShapes = shapes(outers);
         List<List<Way>> innerShapes = shapes(inners);
         if (outerShapes == null || innerShapes == null) return null;

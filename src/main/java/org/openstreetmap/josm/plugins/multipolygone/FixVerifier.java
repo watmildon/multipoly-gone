@@ -207,8 +207,12 @@ class FixVerifier {
     }
 
     private static double tolerance(Geometry a, Geometry b) {
-        return Math.max(a.getLength(), b.getLength())
-            * TOLERANCE_METERS / ProjectionRegistry.getProjection().getMetersPerUnit();
+        return Math.max(a.getLength(), b.getLength()) * toleranceInProjection();
+    }
+
+    /** The distance that is put down to rounding, in units of the projection. */
+    static double toleranceInProjection() {
+        return TOLERANCE_METERS / ProjectionRegistry.getProjection().getMetersPerUnit();
     }
 
     /** Returns true if the closed ways together cover exactly the outer minus the inner. */
@@ -316,7 +320,11 @@ class FixVerifier {
         List<Geometry> parts = new ArrayList<>();
         for (WayChainBuilder.Ring outer : outerRings.get()) {
             Geometry area = ringArea(outer.getNodes());
-            List<Geometry> cut = holes.get(outer);
+            // Several ways with the same outline are one outer, so only one of them is in the map
+            List<Geometry> cut = holes.containsKey(outer) ? holes.get(outer) : holes.entrySet().stream()
+                .filter(e -> e.getKey().getNodeSet().equals(outer.getNodeSet())
+                    && MultipolygonFixer.isSameOutline(e.getKey().getNodes(), outer.getNodes()))
+                .map(Map.Entry::getValue).findFirst().orElse(null);
             parts.add(cut == null ? area : overlay(area, union(cut), OverlayNG.DIFFERENCE));
         }
         return parts;

@@ -126,6 +126,66 @@ class FuzzFindingsTest {
         assertEquals(1, woods().size());
     }
 
+    /** As above, but with two ways. The check took one of them to have no hole. */
+    @Test
+    void sameOuterTwiceWithHole_isNotRefused() {
+        Relation r = relation("boundary", "natural", "wood", "outer", way("0,0 0,4 4,4 4,0 0,0"),
+            "outer", way("0,0 0,4 4,4 4,0 0,0"), "inner", way("1,1 1,2 2,2 1,1"));
+        allGone();
+        assertEquals(2, r.getMembersCount());
+    }
+
+    @Test
+    void sameOuterTwiceWithHole_keepsTheHole() {
+        Relation r = wood("outer", way("0,0 0,4 4,4 4,0 0,0"),
+            "outer", way("0,0 0,4 4,4 4,0 0,0"), "inner", way("1,1 1,2 2,2 1,1"));
+        allGone();
+        assertEquals(2, r.getMembersCount());
+        assertEquals(List.of(), woods());
+    }
+
+    /** The part with two ways left, but the relation kept one of the two. */
+    @Test
+    void sameOuterTwiceWithTags_leavesTheRelation() {
+        Relation r = wood("outer", way("0,0 0,4 4,4 4,0 0,0"), "inner", way("1,1 1,2 2,2 1,1"),
+            "outer", way("0,6 0,8 2,8 2,6 0,6", "barrier", "fence"),
+            "outer", way("0,6 0,8 2,8 2,6 0,6", "barrier", "wall"));
+        allGone();
+        assertEquals(2, r.getMembersCount());
+        assertEquals(1, woods().size());
+        assertEquals(2, ds.getWays().stream().filter(w -> !w.isDeleted() && w.hasKey("barrier")).count());
+    }
+
+    /** The same, but one way has a node twice in a row. */
+    @Test
+    void sameOuterTwiceWithRepeatedNode_keepsTheHole() {
+        Relation r = wood("outer", way("0,0 0,4 4,4 4,0 0,0"),
+            "outer", way("0,0 0,0 0,4 4,4 4,0 0,0", "barrier", "fence"), "inner", way("1,1 1,2 2,2 1,1"));
+        allGone();
+        assertEquals(2, r.getMembersCount());
+        assertEquals(List.of(), woods());
+    }
+
+    /** Both ways are something else too, so neither can take the place of the other. */
+    @Test
+    void sameOuterTwiceWithTags_keepsTheHole() {
+        Relation r = wood("outer", way("0,0 0,4 4,4 4,0 0,0", "barrier", "fence"),
+            "outer", way("0,0 0,4 4,4 4,0 0,0", "barrier", "wall"), "inner", way("1,1 1,2 2,2 1,1"));
+        allGone();
+        assertFalse(r.isDeleted());
+        assertEquals(List.of(), woods());
+    }
+
+    /** The pond was cut out of only one of the two. */
+    @Test
+    void sameOuterTwiceWithPondAtTheEdge_doesNotCoverThePond() {
+        wood("outer", way("0,0 0,1 0,2 0,4 4,4 4,0 0,0"), "outer", way("0,0 0,1 0,2 0,4 4,4 4,0 0,0"),
+            "inner", way("0,1 0,2 1,2 1,1 0,1", "natural", "water"));
+        allGone();
+        assertEquals(1, woods().size());
+        assertTrue(woods().get(0).containsNode(node("1,1")));
+    }
+
     // ---- Outer and inner at once ----
 
     @Test
@@ -247,6 +307,45 @@ class FuzzFindingsTest {
         assertSkipped(r, SkipReason.INNER_ACROSS_OUTERS);
     }
 
+    /** All of the eastern outer is cleared. It was taken for an island in the clearing. */
+    @Test
+    void holeAcrossTwoOuters_canCoverOneOfThem() {
+        Relation r = wood("outer", way("0,0 0,2 2,2 2,0 0,0"), "outer", way("0,2 0,3 2,3 2,2 0,2"),
+            "inner", way("0,1 0,2 0,3 2,3 2,2 2,1 0,1"));
+        assertSkipped(r, SkipReason.INNER_ACROSS_OUTERS);
+    }
+
+    @Test
+    void islandInAHoleThatTouchesTheOutline_canGo() {
+        Way island = way("2,1 2,2 3,2 3,1 2,1");
+        wood("outer", way("0,0 0,4 4,4 4,0 0,0"), "inner", way("0,0 1,3 3,3 3,1 0,0"), "outer", island);
+        allGone();
+        assertTrue(woods().contains(island));
+    }
+
+    /**
+     * The clearing covers the west of both outers. Without the pond, all that was left of the northern
+     * outer there was a piece inside the clearing, like an island in it.
+     */
+    @Test
+    void holeAcrossTwoOuters_isNotFilledWhenAnotherLeaves() {
+        Relation r = wood("outer", way("3,0 3,1 3,2 3,3 3,4 4,4 4,3 4,2 4,1 4,0 3,0"),
+            "outer", way("1,0 1,1 1,2 1,3 2,3 3,3 4,3 4,2 4,1 4,0 3,0 2,0 1,0"),
+            "inner", way("1,0 1,1 1,2 2,2 3,2 4,2 4,1 4,0 3,0 2,0 1,0", "highway", "residential"),
+            "inner", way("3,2 3,3 4,3 4,2 3,2", "natural", "water"));
+        allGone();
+        assertFalse(r.isDeleted());
+    }
+
+    /** The two loops of the southern outer meet at a new node, which moved its edge off 1,3 by a hair. */
+    @Test
+    void holeThatTouchesACutEdge_isNotInside() {
+        Relation r = wood("outer", way("1,0 1,4 2,3 1,0"), "outer", way("0,4 0,1 4,2 3,1 0,4"),
+            "inner", way("1,3 1,4 2,4 3,4 4,4 4,3 3,3 2,3 1,3"));
+        r.put("name", "Big Wood");
+        assertSkipped(r, SkipReason.INNER_NOT_CONTAINED_IN_OUTER);
+    }
+
     // ---- Outers that meet at two nodes, with a gap in between ----
 
     /** Each half was joined to the wrong side of the gap, so that both covered it. */
@@ -280,6 +379,33 @@ class FuzzFindingsTest {
             "", way("0,2 2,1 3,2"), "", way("3,2 2,3 0,2"),
             "inner", way("2,0.2 2,0.6 3,0.4 2,0.2"));
         assertSkipped(r, SkipReason.NESTED_OUTER_RINGS);
+    }
+
+    /** The same, but one of the ways also belongs to another boundary, so not everything could be chained. */
+    @Test
+    void holeWithoutRoleNextToSharedBoundary_isLeftAlone() {
+        Way shared = way("0,0 0,4");
+        relation("boundary", "boundary", "administrative", "outer", shared, "outer", way("0,4 -4,4 -4,0 0,0"));
+        Relation r = relation("boundary", "natural", "wood", "outer", shared, "outer", way("0,4 4,4 4,0 0,0"),
+            "", way("0,0 1,2"), "", way("1,2 2,1 0,0"));
+        assertSkipped(r, SkipReason.NESTED_OUTER_RINGS);
+    }
+
+    /** The same with a way that is listed twice, so that not everything could be chained at first. */
+    @Test
+    void holeWithoutRoleAndWayListedTwice_isLeftAlone() {
+        Way twice = way("0,0 0,4");
+        Relation r = wood("outer", twice, "outer", twice, "outer", way("0,4 4,4 4,0 0,0"),
+            "", way("0,0 1,2"), "", way("1,2 2,1 0,0"));
+        assertSkipped(r, SkipReason.NESTED_OUTER_RINGS);
+    }
+
+    /** The hole moved from the outer that crosses itself to the other one, when the first was cut up. */
+    @Test
+    void holeInTwoOuters_staysWhereItIs() {
+        wood("outer", way("1,4 3,3 0,2 1,1 4,0 1,4"), "inner", way("1,2 3,1 2,2 1,2"),
+            "outer", way("4,3 0,2 0,0 4,3", "natural", "scrub"));
+        allGone();
     }
 
     // ---- Others ----
@@ -320,6 +446,17 @@ class FuzzFindingsTest {
         allGone();
         assertTrue(tiny.isDeleted());
         assertEquals(List.of(longest), woods());
+    }
+
+    /** The second pass had the same to do for the second pond as the first pass for the first one. */
+    @Test
+    void sameKindOfFixAgain_isNotTheEnd() {
+        Relation r = wood("outer", way("0,1 0,3 1,3 2,3 3,3 3,2 3,1 0,1"),
+            "inner", way("2,2 2,3 2,4 3,4 4,4 4,3 4,2 3,2 2,2", "natural", "water"),
+            "inner", way("1,2 1,2", "natural", "water"),
+            "inner", way("2,2 2,3 3,3 3,2 2,2", "natural", "water"));
+        allGone();
+        assertEquals(2, r.getMembersCount());
     }
 
     // ---- Holes and parts of a relation that is split ----
