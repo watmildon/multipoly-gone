@@ -180,6 +180,15 @@ class PolygonUnglueFixer {
 
     private static boolean isEdgeOfArea(OsmPrimitive p) {
         return p instanceof Way w && !w.hasKey("building") && !PolygonUngluer.isCenterlineWay(w)
-            && (w.isClosed() || w.getReferrers().stream().anyMatch(r -> r.hasTag("type", "multipolygon")));
+            && (w.isClosed() && !isLine(w) || w.getReferrers().stream().anyMatch(r -> r.hasTag("type", "multipolygon")));
+    }
+
+    /** Returns true for something that is a line even if it ends where it starts, such as a fence around a field. */
+    private static boolean isLine(Way w) {
+        return !w.hasAreaTags() && (w.hasKey("barrier", "aerialway", "route")
+            || w.hasTag("power", "line", "minor_line", "cable")
+            || w.hasTag("telecom", "line")
+            || w.hasTag("man_made", "pipeline", "embankment", "dyke", "cutline")
+            || w.hasTag("natural", "cliff", "tree_row", "coastline", "ridge", "arete", "earth_bank"));
     }
 }

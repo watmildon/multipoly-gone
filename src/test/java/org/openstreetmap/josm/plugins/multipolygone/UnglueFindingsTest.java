@@ -16,6 +16,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.locationtech.jts.geom.Coordinate;
+import org.locationtech.jts.geom.GeometryFactory;
 import org.openstreetmap.josm.data.UndoRedoHandler;
 import org.openstreetmap.josm.data.coor.LatLon;
 import org.openstreetmap.josm.data.osm.DataSet;
@@ -178,6 +180,47 @@ class UnglueFindingsTest {
         assertNoPlan(null, forest);
     }
 
+    private static final String L_SHAPE = "0,0 0,8.1 8.3,8.1 8.3,4.1 4.2,3.9 4.3,0 0,0";
+
+    /** Asserts that the forest keeps half the width of the road, 5 m, away from the corner that the road goes around. */
+    private void assertAwayFromCorner(Way forest) {
+        double distance = GeometryUtils.wayToJtsPolygon(forest).distance(new GeometryFactory().createPoint(new Coordinate(0.0039, 0.0042)));
+        assertEquals(5, distance * 1000 / METRE, 0.05);
+        assertNull(PolygonUngluer.analyze(forest, ds), "nothing is left to do");
+    }
+
+    /**
+     * The road also runs through the forest, so only a part of it is cut out. That part goes on around the corner,
+     * even if nodes of the road that the forest does not have are not exactly on its edge.
+     */
+    @Test
+    void roadAroundACorner_leavesNoThorn() {
+        Way forest = forest(L_SHAPE);
+        road(10, "8.3,4.1 6.2,4.03 4.2,3.9 4.22,2 4.3,0 1.7,2.3 2.9,7.1");
+        unglue(forest);
+        assertAwayFromCorner(forest);
+    }
+
+    /** The same corner, but another way goes on there. */
+    @Test
+    void waysThatMeetAtACorner_leaveNoThorn() {
+        Way forest = forest(L_SHAPE);
+        road(10, "8.3,4.1 4.2,3.9");
+        road(10, "4.2,3.9 4.3,0");
+        unglue(forest);
+        assertAwayFromCorner(forest);
+    }
+
+    /** Both roads end at the corner of the forest, so nothing is cut out beyond it. */
+    @Test
+    void roadsAlongTheSameEdge_endSquare() {
+        Way forest = forest("0,0 0,4 -4,4 -4,8 8,8 8,0 0,0");
+        road(10, "0,0 0,4");
+        road(10, "0,4 0.001,2 0,0");
+        unglue(forest);
+        assertTrue(GeometryUtils.wayToJtsPolygon(forest).distance(new GeometryFactory().createPoint(new Coordinate(0.004, 0))) < 1e-9);
+    }
+
     /** The outline goes on to 0,8 and straight back. Without that it runs along the southern road as well. */
     @Test
     void roadBesideASpike_isPulledOffAtOnce() {
@@ -261,6 +304,47 @@ class UnglueFindingsTest {
         unglue(forest);
         assertTrue(forest.containsNode(field.firstNode()), "neighbours stay connected");
         assertEquals(forest.getNodesCount() - 1, new HashSet<>(forest.getNodes()).size());
+    }
+
+    /** A fence that ends where it starts is still a line. */
+    @Test
+    void closedFenceWhereTheNewEdgeRuns_isNotGluedToIt() {
+        Way forest = forest(SQUARE);
+        road(10, "0,0 0,8");
+        Way fence = way((5.1 * METRE) + ",0 0.02,-1 0.03,-1 " + (5.1 * METRE) + ",0");
+        fence.put("barrier", "fence");
+        unglue(forest);
+        assertFalse(forest.containsNode(fence.firstNode()));
+    }
+
+    /** These are areas, though JOSM does not say so for the campsite. */
+    @Test
+    void fencedFieldAndCampsite_stayConnected() {
+        Way forest = forest(SQUARE);
+        road(10, "0,0 0,8");
+        Way field = way((5.1 * METRE) + ",0 0.02,-1 0.03,-1 " + (5.1 * METRE) + ",0");
+        field.put("landuse", "meadow");
+        field.put("barrier", "fence");
+        Way campsite = way((5.1 * METRE) + ",8 0.02,9 0.03,9 " + (5.1 * METRE) + ",8");
+        campsite.put("tourism", "camp_site");
+        unglue(forest);
+        assertTrue(forest.containsNode(field.firstNode()));
+        assertTrue(forest.containsNode(campsite.firstNode()));
+    }
+
+    /** The outline of the neighbour has no tags of its own, but is an area because of its relation. */
+    @Test
+    void neighbourThatIsAMultipolygon_staysConnected() {
+        Way forest = forest(SQUARE);
+        road(10, "0,0 0,8");
+        Way outline = way((5.1 * METRE) + ",0 0.02,-1 0.03,-1 " + (5.1 * METRE) + ",0");
+        Relation meadow = new Relation(nextId++, 1);
+        meadow.put("type", "multipolygon");
+        meadow.put("landuse", "meadow");
+        meadow.addMember(new RelationMember("outer", outline));
+        add(meadow);
+        unglue(forest);
+        assertTrue(forest.containsNode(outline.firstNode()));
     }
 
     /** At 60 degrees north a metre is twice as long on the map as at the equator. */

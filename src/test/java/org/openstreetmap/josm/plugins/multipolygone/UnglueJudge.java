@@ -209,10 +209,15 @@ final class UnglueJudge {
             if (segments(road).stream().anyMatch(edges::contains)) problems.add("still shares an edge with road " + road.getUniqueId());
         }
         List<Node> old = before.get(outline).nodes;
+        if (!outlineOdd) findNodesBetweenGluedEdges().stream().filter(outline::containsNode)
+            .forEach(n -> problems.add("still on the road at a bend: node " + n.getUniqueId()));
         for (Node n : outline.getNodes()) {
             if (old.contains(n) || !before.containsKey(n)) continue;
             if (before.get(n).referrers.isEmpty()) problems.add("outline uses a loose node: " + n.getKeys());
             if (n.getReferrers().stream().anyMatch(map.roads::containsKey)) problems.add("outline uses a node of a road");
+            if (n.getReferrers().stream().anyMatch(r -> r.hasKey("power", "barrier") && r.getReferrers().isEmpty())) {
+                problems.add("outline uses a node of a power line or a fence");
+            }
             if (n.getReferrers().stream().anyMatch(r -> r.hasKey("building"))) problems.add("outline uses a corner of a building");
         }
         if (outlineOdd) return;
@@ -226,6 +231,36 @@ final class UnglueJudge {
                 problems.add("outline has lost node " + n.getUniqueId());
             }
         }
+    }
+
+    /** Returns the nodes where roads ran along both edges, so that the new edge goes around them. */
+    private Set<Node> findNodesBetweenGluedEdges() {
+        List<Node> ring = before.get(map.outline).nodes;
+        Set<Set<Node>> gluedEdges = new HashSet<>();
+        map.roads.forEach((road, width) -> {
+            int start = -1;
+            for (int end = 0; end < road.getNodesCount(); end++) {
+                if (!ring.contains(road.getNode(end))) continue;
+                if (start >= 0 && staysClose(road.getNodes().subList(start, end + 1), width / 2 * 0.98)) {
+                    gluedEdges.add(new HashSet<>(List.of(road.getNode(start), road.getNode(end))));
+                }
+                start = end;
+            }
+        });
+        Set<Node> on = new HashSet<>();
+        Set<Node> notOn = new HashSet<>();
+        for (int i = 1; i < ring.size(); i++) {
+            Set<Node> edge = new HashSet<>(List.of(ring.get(i - 1), ring.get(i)));
+            (gluedEdges.contains(edge) ? on : notOn).addAll(edge);
+        }
+        on.removeAll(notOn);
+        return on;
+    }
+
+    /** Returns true if a road is never further away than this many metres from the line between its ends. */
+    private boolean staysClose(List<Node> road, double distance) {
+        Geometry edge = Ground.line(road.get(0), road.get(road.size() - 1));
+        return road.stream().allMatch(n -> GF.createPoint(coordinate(n)).distance(edge) <= distance * metre);
     }
 
     private boolean isWide(Geometry area) {

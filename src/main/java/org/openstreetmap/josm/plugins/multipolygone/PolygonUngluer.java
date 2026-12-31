@@ -7,6 +7,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -22,7 +23,6 @@ import org.locationtech.jts.geom.GeometryFactory;
 import org.locationtech.jts.geom.LineString;
 import org.locationtech.jts.geom.Polygon;
 import org.locationtech.jts.geom.TopologyException;
-import org.locationtech.jts.operation.linemerge.LineMerger;
 import org.locationtech.jts.operation.overlayng.OverlayNG;
 import org.locationtech.jts.operation.overlayng.OverlayNGRobust;
 import org.openstreetmap.josm.data.coor.EastNorth;
@@ -165,8 +165,7 @@ class PolygonUngluer {
         // boundary nodes). A road that merely touches the area at a single
         // node (e.g., a T-junction) should NOT be buffered away.
         MapScale scale = MapScale.near(areaWay);
-        double meter = scale.toUnits(1);
-        double centimeter = meter / 100;
+        double centimeter = scale.toUnits(0.01);
         Polygon outerRing = GeometryUtils.wayToJtsPolygon(areaWay);
         Geometry inside = outerRing == null ? null : PolygonBreaker.findArea(outerRing);
         Set<Edge> edges = findEdges(boundaryNodes);
@@ -179,9 +178,9 @@ class PolygonUngluer {
         }
         Set<Way> gluedWays = findGluedWays(edges, nodeCenterlines);
         if (gluedWays.stream().anyMatch(Way::hasIncompleteNodes)) return Result.NOT_GLUED;
-        Map<Way, List<LineString>> gluedSections = new LinkedHashMap<>();
+        Map<Way, List<Section>> gluedSections = new LinkedHashMap<>();
         for (Way w : gluedWays) {
-            List<LineString> sections = findGluedSections(edges, w, getWayWidth(w, tagWidths) / 2, scale);
+            List<Section> sections = findGluedSections(edges, w, getWayWidth(w, tagWidths) / 2, scale);
             if (!sections.isEmpty()) gluedSections.put(w, sections);
         }
 
@@ -198,20 +197,30 @@ class PolygonUngluer {
         if (inside == null) return Result.of(tr("Can''t unglue, its outline crosses itself"));
 
         List<Geometry> buffers = new ArrayList<>();
+        Map<Coordinate, List<RoadEnd>> ends = new LinkedHashMap<>();
         for (UngluePlan.CenterlineCorridor corridor : corridors) {
             double halfWidth = corridor.getWidthMeters() / 2.0;
-            for (LineString part : findPartsAtEdge(corridor.getCenterlineWay(), inside,
-                    gluedSections.get(corridor.getCenterlineWay()), centimeter)) {
+            List<Section> sections = gluedSections.get(corridor.getCenterlineWay());
+            for (LineString part : findPartsAtEdge(corridor.getCenterlineWay(), inside, sections, centimeter)) {
                 buffers.add(PolygonBreaker.createCorridor(part, halfWidth, scale));
+                if (part.isClosed()) continue;
+                for (LineString line : List.of(part, part.reverse())) {
+                    sections.stream().flatMap(section -> Stream.of(section.line, section.line.reverse()))
+                        .filter(section -> section.getCoordinateN(0).equals2D(line.getCoordinateN(0))
+                            && section.getCoordinateN(1).equals2D(line.getCoordinateN(1)))
+                        .findFirst().ifPresent(section -> ends.computeIfAbsent(line.getCoordinateN(0), k -> new ArrayList<>())
+                            .add(new RoadEnd(line.getCoordinateN(1), section.getEndPoint().getCoordinate(), halfWidth)));
+                }
             }
         }
+        buffers.addAll(createBends(ends, scale));
         if (buffers.isEmpty()) return Result.NOT_GLUED;
         Geometry covered = OverlayNGRobust.union(buffers);
         for (UngluePlan.CenterlineCorridor corridor : corridors) {
             // Where a road meets itself at the edge, a corner of its corridor can be missing
             double halfWidth = corridor.getWidthMeters() / 2.0;
-            for (LineString section : gluedSections.get(corridor.getCenterlineWay())) {
-                Geometry strip = PolygonBreaker.createCorridor(section, halfWidth, scale);
+            for (Section section : gluedSections.get(corridor.getCenterlineWay())) {
+                Geometry strip = PolygonBreaker.createCorridor(section.line, halfWidth, scale);
                 if (!OverlayNGRobust.overlay(strip, covered, OverlayNG.DIFFERENCE).buffer(-centimeter).isEmpty()) {
                     buffers.add(strip);
                 }
@@ -228,7 +237,7 @@ class PolygonUngluer {
         // a square meter are left over where a road and an edge are almost parallel.
         double lost = pieces.stream().skip(1).mapToDouble(Polygon::getArea).sum()
             + GF.createPolygon(result.getExteriorRing().getCoordinates()).getArea() - result.getArea();
-        if (lost > meter * meter) return Result.of(tr("Can''t unglue, that would divide it"));
+        if (lost * scale.east * scale.north > 1) return Result.of(tr("Can''t unglue, that would divide it"));
 
         if (source instanceof Relation rel) {
             String problem = findProblemWithHoles(rel, inside, result, centimeter);
@@ -289,11 +298,43 @@ class PolygonUngluer {
         return null;
     }
 
+    /** A part of a centerline that runs along one edge of an area, from its node with one index to another. */
+    private record Section(int from, int to, LineString line) { }
+
+    /**
+     * Where a road ends at a corner of the area.
+     *
+     * @param before    the point of the road before the corner
+     * @param edgeEnd   the other end of the edge that the road runs along
+     * @param halfWidth half the width of the road in meters
+     */
+    private record RoadEnd(Coordinate before, Coordinate edgeEnd, double halfWidth) { }
+
+    /**
+     * Returns what the bends cover where one way ends and another one goes on. Their corridors end square
+     * to each way, so that the edge would go back to the road between them.
+     */
+    private static List<Geometry> createBends(Map<Coordinate, List<RoadEnd>> ends, MapScale scale) {
+        List<Geometry> bends = new ArrayList<>();
+        ends.forEach((point, roads) -> {
+            for (int i = 0; i < roads.size(); i++) {
+                for (int j = 0; j < i; j++) {
+                    // Two roads along the same edge just end there
+                    if (roads.get(i).edgeEnd.equals2D(roads.get(j).edgeEnd)) continue;
+                    LineString bend = GF.createLineString(new Coordinate[] {roads.get(i).before, point, roads.get(j).before});
+                    bends.add(PolygonBreaker.createCorridor(bend, Math.min(roads.get(i).halfWidth, roads.get(j).halfWidth), scale));
+                }
+            }
+        });
+        return bends;
+    }
+
     /**
      * Returns the parts of a centerline that run along the edge of an area or outside of it. Where it
      * also runs through the area it is not glued to it, and cutting it out would divide the area.
+     * A part goes on around bends, or the edge would go back to the road there.
      */
-    private static List<LineString> findPartsAtEdge(Way centerline, Geometry area, List<LineString> gluedSections,
+    private static List<LineString> findPartsAtEdge(Way centerline, Geometry area, List<Section> gluedSections,
                                                     double centimeter) {
         LineString line = GeometryUtils.wayToJtsLineString(centerline);
         if (line == null) return List.of();
@@ -301,18 +342,59 @@ class PolygonUngluer {
         if (interior.isEmpty()
             || OverlayNGRobust.overlay(line, interior, OverlayNG.INTERSECTION).getLength() < centimeter) return List.of(line);
 
-        LineMerger merger = new LineMerger();
-        List<Geometry> atEdge = new ArrayList<>(gluedSections);
-        atEdge.add(OverlayNGRobust.overlay(line, interior, OverlayNG.DIFFERENCE));
-        merger.add(OverlayNGRobust.union(atEdge));
-        List<LineString> parts = new ArrayList<>();
-        for (Object part : merger.getMergedLineStrings()) {
-            if (gluedSections.stream().anyMatch(section -> OverlayNGRobust.overlay((LineString) part, section.buffer(centimeter),
-                    OverlayNG.INTERSECTION).getLength() > 10 * centimeter)) {
-                parts.add(withoutStubs((LineString) part, line, area, centimeter));
+        List<Coordinate> points = centerline.getNodes().stream().map(PolygonUngluer::toCoordinate).toList();
+        int segments = points.size() - 1;
+        boolean[] glued = new boolean[segments];
+        for (Section section : gluedSections) {
+            // Sections of a closed way can go on past its end
+            for (int i = section.from; i < section.to; i++) glued[i % segments] = true;
+        }
+        List<List<Coordinate>> parts = new ArrayList<>();
+        Set<List<Coordinate>> atEdge = Collections.newSetFromMap(new IdentityHashMap<>());
+        List<Coordinate> part = null;
+        for (int i = 0; i < segments; i++) {
+            Coordinate from = points.get(i);
+            Coordinate to = points.get(i + 1);
+            if (from.equals2D(to)) continue;
+            for (Coordinate[] piece : glued[i] ? List.<Coordinate[]>of(new Coordinate[] {from, to})
+                    : findPiecesOutside(from, to, interior, centimeter)) {
+                if (part == null || !part.get(part.size() - 1).equals2D(piece[0])) {
+                    part = new ArrayList<>(List.of(piece[0]));
+                    parts.add(part);
+                }
+                part.add(piece[1]);
+                if (glued[i]) atEdge.add(part);
             }
         }
-        return parts;
+        List<Coordinate> first = parts.isEmpty() ? null : parts.get(0);
+        if (centerline.isClosed() && first != part && first.get(0).equals2D(points.get(0))
+                && part.get(part.size() - 1).equals2D(points.get(0))) {
+            part.addAll(first.subList(1, first.size()));
+            if (atEdge.contains(first)) atEdge.add(part);
+            parts.remove(0);
+        }
+        return parts.stream().filter(atEdge::contains)
+            .map(p -> withoutStubs(GF.createLineString(p.toArray(Coordinate[]::new)), line, area, centimeter)).toList();
+    }
+
+    /** Returns the pieces of a straight line that are not inside an area, in the order and direction of the line. */
+    private static List<Coordinate[]> findPiecesOutside(Coordinate from, Coordinate to, Geometry interior, double centimeter) {
+        Geometry outside = OverlayNGRobust.overlay(GF.createLineString(new Coordinate[] {from, to}), interior, OverlayNG.DIFFERENCE);
+        List<Coordinate[]> pieces = new ArrayList<>();
+        for (int i = 0; i < outside.getNumGeometries(); i++) {
+            Coordinate[] ends = outside.getGeometryN(i).getCoordinates();
+            if (ends.length < 2) continue;
+            Coordinate a = ends[0];
+            Coordinate b = ends[ends.length - 1];
+            if (a.distance(from) > b.distance(from)) {
+                a = ends[ends.length - 1];
+                b = ends[0];
+            }
+            // Exactly the ends of the line, so that the next one goes on there
+            pieces.add(new Coordinate[] {a.distance(from) < centimeter / 100 ? from : a, b.distance(to) < centimeter / 100 ? to : b});
+        }
+        pieces.sort(Comparator.comparingDouble(piece -> piece[0].distance(from)));
+        return pieces;
     }
 
     /**
@@ -369,7 +451,7 @@ class PolygonUngluer {
      * Returns the sections of a centerline that run along an edge of the area. It can have more nodes there
      * than the outline and leave the edge a little, but if it takes a detour it is not glued to that edge.
      */
-    private static List<LineString> findGluedSections(Set<Edge> edges, Way centerline, double halfWidthMeters,
+    private static List<Section> findGluedSections(Set<Edge> edges, Way centerline, double halfWidthMeters,
                                                       MapScale scale) {
         List<Node> roadNodes = new ArrayList<>(centerline.getNodes());
         if (centerline.isClosed()) roadNodes.addAll(centerline.getNodes().subList(1, centerline.getNodesCount()));
@@ -378,19 +460,19 @@ class PolygonUngluer {
             positions.computeIfAbsent(roadNodes.get(i), k -> new ArrayList<>()).add(i);
         }
 
-        List<LineString> sections = new ArrayList<>();
+        List<Section> sections = new ArrayList<>();
         for (Edge edge : edges) {
             Geometry edgeOnGround = scale.toGround(
                 GF.createLineString(new Coordinate[] {toCoordinate(edge.a), toCoordinate(edge.b)}));
-            LineString shortest = null;
+            Section shortest = null;
             for (int from : positions.getOrDefault(edge.a, List.of())) {
                 for (int to : positions.getOrDefault(edge.b, List.of())) {
                     LineString section = GF.createLineString(roadNodes.subList(Math.min(from, to), Math.max(from, to) + 1)
                         .stream().map(PolygonUngluer::toCoordinate).toArray(Coordinate[]::new));
-                    if ((shortest == null || section.getLength() < shortest.getLength())
+                    if ((shortest == null || section.getLength() < shortest.line.getLength())
                             && Stream.of(scale.toGround(section).getCoordinates())
                                 .allMatch(c -> GF.createPoint(c).distance(edgeOnGround) <= halfWidthMeters)) {
-                        shortest = section;
+                        shortest = new Section(Math.min(from, to), Math.max(from, to), section);
                     }
                 }
             }
