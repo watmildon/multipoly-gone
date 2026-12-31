@@ -4177,7 +4177,7 @@
     <tag k='source' v='survey' />
     <tag k='_test_id' v='57' />
     <tag k='_test_notes' v='1 closed outer, relation has 5 transferrable tags' />
-    <tag k='_test_expected' v='DISSOLVE: all tags except type= transferred to way' />
+    <tag k='_test_expected' v='DISSOLVE: all tags except type= and source= transferred to way' />
   </relation>
   <relation id='-58'>
     <member type='way' ref='-132' role='outer' />

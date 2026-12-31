@@ -181,7 +181,7 @@ class PolygonBreaker {
     }
 
     /**
-     * Returns the tags for the pieces: those of the area, without type=*. If the outline of a
+     * Returns the tags for the pieces: those of the area, without type=* and source=*. If the outline of a
      * multipolygon is tagged as the same thing, the pieces get its other tags as well.
      */
     static Map<String, String> getPieceTags(OsmPrimitive area) {
@@ -190,6 +190,7 @@ class PolygonBreaker {
         if (area instanceof Relation rel && isOutlineTaggedAsArea(rel, findOutline(rel))) {
             tags.putAll(getSignificantTags(findOutline(rel), area));
         }
+        tags.remove(MultipolygonFixer.SOURCE);
         return tags;
     }
 

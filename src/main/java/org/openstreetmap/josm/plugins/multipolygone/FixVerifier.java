@@ -22,6 +22,7 @@ import org.locationtech.jts.operation.overlayng.OverlayNG;
 import org.locationtech.jts.operation.overlayng.OverlayNGRobust;
 import org.locationtech.jts.operation.polygonize.Polygonizer;
 import org.openstreetmap.josm.command.Command;
+import org.openstreetmap.josm.data.osm.AbstractPrimitive;
 import org.openstreetmap.josm.data.osm.DataSet;
 import org.openstreetmap.josm.data.osm.Node;
 import org.openstreetmap.josm.data.osm.OsmPrimitive;
@@ -248,14 +249,17 @@ class FixVerifier {
     }
 
     /**
-     * The relation's tags that describe the feature. Leaves out test annotations, and area=yes:
-     * the fixer adds that when it dissolves some relations, which would make their ways count
-     * towards other relations that had it all along.
+     * The relation's tags that describe the feature. Leaves out test annotations, source=* and what
+     * JOSM discards, which do not have to survive, and area=yes: the fixer adds that when it
+     * dissolves some relations, which would make their ways count towards other relations that had
+     * it all along.
      */
     private static Map<String, String> tagsOf(Relation relation) {
         Map<String, String> tags = new HashMap<>(relation.getKeys());
         tags.remove("type");
         tags.remove("area", "yes");
+        tags.remove(MultipolygonFixer.SOURCE);
+        tags.keySet().removeAll(AbstractPrimitive.getDiscardableKeys());
         tags.keySet().removeIf(key -> key.startsWith("_"));
         return tags;
     }

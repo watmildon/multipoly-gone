@@ -97,13 +97,19 @@ class BreakOutlineTest {
         outline.setKeys(Map.of("barrier", "fence", "height", "2", "name", "Big Wood", "source", "survey"));
         Relation forest = multipolygon(Map.of("landuse", "forest", "name", "Big Wood", "source", "survey"));
 
-        breakArea(forest, Map.of("landuse", "forest", "name", "Big Wood", "source", "survey"));
+        breakArea(forest, Map.of("landuse", "forest", "name", "Big Wood"));
 
         assertEquals(Map.of("barrier", "fence", "height", "2", "source", "survey"), Map.copyOf(outline.getKeys()));
 
         UndoRedoHandler.getInstance().undo();
         assertFalse(forest.isDeleted());
         assertEquals("Big Wood", outline.get("name"));
+    }
+
+    @Test
+    void piecesOfASimpleAreaGetNoSource() {
+        outline.setKeys(Map.of("landuse", "forest", "name", "Big Wood", "source", "survey"));
+        breakArea(outline, Map.of("landuse", "forest", "name", "Big Wood"));
     }
 
     private void assertUnclear(OsmPrimitive area, Map<String, String> tags) {

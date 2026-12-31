@@ -2024,6 +2024,7 @@ public class MultipolygonAnalyzer {
     private static boolean representsSameFeature(Way way, Relation relation) {
         Map<String, String> tags = new HashMap<>(relation.getKeys());
         tags.remove("type");
+        tags.remove(MultipolygonFixer.SOURCE);
         tags.keySet().removeIf(key -> key.startsWith("_"));
         return way.isClosed() && way.getKeys().entrySet().containsAll(tags.entrySet());
     }

@@ -62,6 +62,11 @@ public class MultipolygonFixer {
     }
 
     /**
+     * Not carried over when tags move to another object, or when a way is made up from several: it would credit things to a source that they did not come from. The history has it.
+     */
+    static final String SOURCE = "source";
+
+    /**
      * Selects or creates a target way for a consolidated ring.
      * Handles reusing existing matching ways, reusing untagged source ways when
      * tagged sources exist, or creating new ways.
@@ -98,6 +103,7 @@ public class MultipolygonFixer {
         if (anyTagged && reusableWay != null) {
             Way modified = new Way(reusableWay);
             modified.setNodes(ringNodes);
+            modified.remove(SOURCE);
             commands.add(new ChangeCommand(reusableWay, modified));
             sharedWays.reshaped.add(reusableWay);
             targetWay = reusableWay;
@@ -151,9 +157,13 @@ public class MultipolygonFixer {
             addTaggedWay(ring, tags, ds, commands);
         } else {
             Map<String, String> newTags = new HashMap<>(currentTags);
+            newTags.remove(SOURCE);
             newTags.putAll(tags);
             taggedWays.put(targetWay, newTags);
             if (targetWay.getDataSet() != null) {
+                if (targetWay.hasKey(SOURCE)) {
+                    commands.add(new ChangePropertyCommand(targetWay, SOURCE, null));
+                }
                 for (Map.Entry<String, String> tag : tags.entrySet()) {
                     commands.add(new ChangePropertyCommand(targetWay, tag.getKey(), tag.getValue()));
                 }
@@ -194,6 +204,7 @@ public class MultipolygonFixer {
                     way = current;
                     Way modified = new Way(way);
                     modified.setNodes(pieces.get(i).getNodes());
+                    modified.remove(SOURCE);
                     commands.add(new ChangeCommand(way, modified));
                     sharedWays.reshaped.add(way);
                 } else {
@@ -1088,6 +1099,7 @@ public class MultipolygonFixer {
             }
 
             Map<String, String> relTags = new java.util.LinkedHashMap<>(relation.getKeys());
+            relTags.remove(SOURCE);
             for (int i = 0; i < subRelationMemberLists.size(); i++) {
                 if (i == largestIdx) continue;
                 Relation subRel = new Relation();
@@ -1206,6 +1218,7 @@ public class MultipolygonFixer {
     private static Map<String, String> getTransferrableTags(Relation relation) {
         Map<String, String> tags = new java.util.LinkedHashMap<>(relation.getKeys());
         tags.remove("type");
+        tags.remove(SOURCE);
         tags.keySet().removeIf(k -> k.startsWith("_"));
         // When the multipolygon confers area status to tags that are linear by
         // default (e.g. highway=pedestrian), add area=yes so the closed way

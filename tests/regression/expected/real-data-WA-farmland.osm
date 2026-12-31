@@ -25702,7 +25702,6 @@
     <tag k='gnis:feature_id' v='1503997' />
     <tag k='name' v='Clark Pond' />
     <tag k='natural' v='water' />
-    <tag k='source' v='USGS Topographic Maps, Bing' />
     <tag k='water' v='pond' />
     <tag k='wikidata' v='Q49300616' />
   </way>
