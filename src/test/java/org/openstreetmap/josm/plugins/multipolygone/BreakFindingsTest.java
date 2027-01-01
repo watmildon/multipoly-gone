@@ -178,6 +178,26 @@ class BreakFindingsTest {
         assertEquals("Can't break, one of its inner ways crosses itself", MultipolyGoneDialog.whyNoBreakPlan(forest, ds));
     }
 
+    /** A road that is an area, or a platform, does not divide anything. */
+    @Test
+    void squareAndPlatformInTheArea_areNotRoads() {
+        Way forest = forest(SQUARE);
+        Way square = way("3,3 3,5 5,5 5,3 3,3");
+        square.put("highway", "service");
+        square.put("area", "yes");
+        way("-1,6 9,6 9,7 -1,7 -1,6").put("railway", "platform");
+        road(6, "-1,1 9,1");
+        assertEquals(2, breakUp(forest).size());
+    }
+
+    /** A road that ends where it starts is still a road. */
+    @Test
+    void roadAroundABlock_dividesTheForest() {
+        Way forest = forest(SQUARE);
+        road(6, "3,3 3,5 5,5 5,3 3,3");
+        assertEquals(2, breakUp(forest).size());
+    }
+
     /** JTS leaves out parts of this road. */
     @Test
     void roadThatCrossesItself_isComplete() {

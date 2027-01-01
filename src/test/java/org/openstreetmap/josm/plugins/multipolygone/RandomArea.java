@@ -89,6 +89,7 @@ final class RandomArea {
         }
         addOtherThings();
         if (glued) addThingsBesideRoads();
+        addSquare(new Random(seed * 0x2545F4914F6CDD1DL));
         boolean someUnknown = oneIn(4);
         ds.allPrimitives().stream().sorted(Comparator.comparingLong(OsmPrimitive::getUniqueId))
             .forEach(p -> p.setReferrersDownloaded(!someUnknown || !oneIn(5)));
@@ -315,6 +316,33 @@ final class RandomArea {
             } else {
                 Node far = newNode(700, 700);
                 addWay(List.of(beside, far, newNode(720, 700), beside)).put("building", "yes");
+            }
+        }
+    }
+
+    /**
+     * Often adds something that has a tag like a road but is an area, such as a platform: beside the outline,
+     * or across it. It has random numbers of its own, so that the rest of the map does not depend on it.
+     */
+    private void addSquare(Random dice) {
+        if (dice.nextInt(3) > 0) return;
+        List<Node> corners = new ArrayList<>();
+        if (dice.nextInt(3) > 0) {
+            int i = dice.nextInt(outline.getNodesCount() - 1);
+            corners.addAll(outline.getNodes().subList(i, i + 2));
+        } else {
+            corners.add(newNode(dice.nextGaussian() * RADIUS, dice.nextGaussian() * RADIUS));
+            corners.add(newNode(dice.nextGaussian() * RADIUS, dice.nextGaussian() * RADIUS));
+        }
+        corners.add(newNode(dice.nextGaussian() * RADIUS, dice.nextGaussian() * RADIUS));
+        corners.add(corners.get(0));
+        Way square = addWay(corners);
+        switch (dice.nextInt(4)) {
+            case 0 -> square.put("railway", "platform");
+            case 1 -> square.put("waterway", "dam");
+            default -> {
+                square.put("highway", dice.nextBoolean() ? "service" : "pedestrian");
+                square.put("area", "yes");
             }
         }
     }

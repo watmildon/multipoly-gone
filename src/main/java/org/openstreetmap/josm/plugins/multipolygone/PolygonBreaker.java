@@ -480,7 +480,7 @@ class PolygonBreaker {
         List<Way> candidates = new ArrayList<>();
         for (Way w : ds.searchWays(bbox)) {
             if (w.isDeleted() || w.getNodesCount() < 2) continue;
-            if (!matchesAnyTagFilter(w, tagWidths)) continue;
+            if (!matchesAnyTagFilter(w, tagWidths) || isArea(w)) continue;
             if (excludeWays.contains(w)) continue;
             // Don't skip closed highway ways — internal ring roads need to be
             // included as dividers (they create cutouts inside the polygon)
@@ -799,6 +799,29 @@ class PolygonBreaker {
                   + parseLaneCount(w.get("lanes:backward"))
                   + parseLaneCount(w.get("lanes:both_ways"));
         return total;
+    }
+
+    /**
+     * Returns true for a way that goes around something, such as a square, a platform or a dam, though it has
+     * a tag like a road. It is not the middle of anything. Also used by Unglue.
+     */
+    static boolean isArea(Way w) {
+        if (w.hasTag("waterway", "riverbank") || w.hasTag("railway", "platform_edge")) return true; // even if open
+        for (String key : List.of("highway", "railway", "waterway", "aeroway")) {
+            // The tags are on the outline as well as on the multipolygon
+            if (w.hasKey(key) && w.getReferrers().stream().anyMatch(r ->
+                    r.hasTag("type", "multipolygon") && r.hasTag(key, w.get(key)))) return true;
+        }
+        if (!w.isClosed() || w.hasTag("area", "no")) return false;
+        if (w.hasTag("area", "yes")) return true;
+        // The grass in the middle of a roundabout is sometimes mapped with the road around it
+        if (w.hasTag("junction", "roundabout", "circular")) return false;
+        return w.hasAreaTags() || w.hasKey("public_transport")
+            || w.hasTag("highway", "platform", "services", "rest_area", "elevator")
+            || w.hasTag("railway", "platform", "station", "yard", "turntable", "roundhouse", "workshop", "engine_shed",
+                "wash", "container_terminal", "loading_ramp", "signal_box", "crossing_box")
+            || w.hasTag("waterway", "dock", "boatyard", "dam", "weir")
+            || w.hasTag("aeroway", "aerodrome", "apron", "helipad", "terminal", "hangar");
     }
 
     /** Returns true if the way matches at least one configured tag filter. */

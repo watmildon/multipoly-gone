@@ -494,10 +494,11 @@ class PolygonUngluer {
     }
 
     /**
-     * Determines whether a way is a centerline linear feature (road, waterway, etc.).
-     * Uses the hardcoded CENTERLINE_KEYS set plus configured tag filters from preferences.
+     * Determines whether a way is the middle of a road, waterway and so on, going by the configured keys
+     * and tag filters. The outline of a square or platform is not.
      */
     private static boolean isCenterlineWay(Way w, List<MultipolyGonePreferences.BreakTagWidth> tagWidths) {
+        if (PolygonBreaker.isArea(w)) return false;
         for (String key : getCenterlineKeys()) {
             if (w.hasKey(key)) return true;
         }

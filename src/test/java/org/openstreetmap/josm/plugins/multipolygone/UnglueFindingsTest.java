@@ -16,6 +16,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.GeometryFactory;
 import org.openstreetmap.josm.data.UndoRedoHandler;
@@ -345,6 +347,69 @@ class UnglueFindingsTest {
         add(meadow);
         unglue(forest);
         assertTrue(forest.containsNode(outline.firstNode()));
+    }
+
+    /** These are areas themselves, and areas may share their edges. */
+    @ParameterizedTest
+    @ValueSource(strings = {"highway=pedestrian area=yes", "highway=service area=yes", "highway=pedestrian place=square",
+        "railway=platform", "highway=platform", "waterway=dam", "waterway=riverbank", "railway=signal_box building=yes",
+        "highway=services", "highway=bus_stop public_transport=platform"})
+    void squareOrPlatformBesideTheArea_isNotARoad(String tags) {
+        Way forest = forest(SQUARE);
+        tag(way("0,0 0,8 -1,8 -1,0 0,0"), tags);
+        road(10, "0,0 8,0");
+        unglue(forest);
+        assertSouthernEdge(0, forest); // only the edge at the road moves
+        assertFalse(forest.containsNode(node("0,0")));
+        assertTrue(forest.containsNode(node("0,8")));
+    }
+
+    /** Only together the ways are an outline. */
+    @Test
+    void outlineOfASquareInPieces_isNotARoad() {
+        Way forest = forest(SQUARE);
+        Relation square = new Relation(nextId++, 1);
+        square.put("type", "multipolygon");
+        square.put("highway", "pedestrian");
+        for (String points : List.of("0,0 0,8", "0,8 -1,8 -1,0 0,0")) {
+            Way part = way(points);
+            part.put("highway", "pedestrian");
+            square.addMember(new RelationMember("outer", part));
+        }
+        add(square);
+        assertNoPlan(null, forest);
+    }
+
+    /** A road remains a road if it ends where it starts, or if it is also the edge of a forest. */
+    @ParameterizedTest
+    @ValueSource(strings = {"highway=service", "highway=pedestrian", "highway=footway area=no",
+        "highway=residential junction=roundabout landuse=grass"})
+    void roadThatEndsWhereItStarts_isStillARoad(String tags) {
+        Way forest = forest(SQUARE);
+        tag(way("0,0 0,8 -1,8 -1,0 0,0"), tags + " width=10");
+        unglue(forest);
+        assertSouthernEdge(5 * METRE, forest);
+    }
+
+    @Test
+    void roadThatIsTheEdgeOfAnotherArea_isStillARoad() {
+        Way forest = forest(SQUARE);
+        Way road = way("0,0 0,8");
+        tag(road, "highway=service width=10");
+        Relation meadow = new Relation(nextId++, 1);
+        meadow.put("type", "multipolygon");
+        meadow.put("landuse", "meadow");
+        meadow.addMember(new RelationMember("outer", road));
+        meadow.addMember(new RelationMember("outer", way("0,8 -1,8 -1,0 0,0")));
+        add(meadow);
+        unglue(forest);
+        assertSouthernEdge(5 * METRE, forest);
+    }
+
+    private static void tag(Way way, String tags) {
+        for (String tag : tags.split(" ")) {
+            way.put(tag.split("=")[0], tag.split("=")[1]);
+        }
     }
 
     /** At 60 degrees north a metre is twice as long on the map as at the equator. */
