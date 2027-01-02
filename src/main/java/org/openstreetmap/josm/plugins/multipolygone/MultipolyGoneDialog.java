@@ -1233,6 +1233,8 @@ public class MultipolyGoneDialog extends ToggleDialog
                 ? tr("Sort out its tags first: {0}", tags)
                 : tr("Sort out its outline first: {0}", tags);
         }
+        String problem = PolygonBreaker.whyNoGoodPieces(area, ds);
+        if (problem != null) return problem;
         if (PolygonBreaker.isOutlineOdd(area)) {
             return tr("No plan: its outline crosses itself");
         }

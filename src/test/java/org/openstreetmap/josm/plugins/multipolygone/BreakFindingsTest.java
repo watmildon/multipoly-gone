@@ -9,13 +9,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.openstreetmap.josm.data.UndoRedoHandler;
+import org.openstreetmap.josm.data.coor.EastNorth;
 import org.openstreetmap.josm.data.coor.LatLon;
 import org.openstreetmap.josm.data.osm.DataSet;
 import org.openstreetmap.josm.data.osm.Node;
@@ -23,6 +27,8 @@ import org.openstreetmap.josm.data.osm.OsmPrimitive;
 import org.openstreetmap.josm.data.osm.Relation;
 import org.openstreetmap.josm.data.osm.RelationMember;
 import org.openstreetmap.josm.data.osm.Way;
+import org.openstreetmap.josm.tools.Geometry;
+import org.openstreetmap.josm.tools.Pair;
 
 /**
  * One small map for each problem that {@link BreakFuzzTest} has found. Points are written as "lat,lon",
@@ -196,6 +202,101 @@ class BreakFindingsTest {
         Way forest = forest(SQUARE);
         road(6, "3,3 3,5 5,5 5,3 3,3");
         assertEquals(2, breakUp(forest).size());
+    }
+
+    /** The three roads all end at 4,4, each of them square. */
+    @ParameterizedTest
+    @ValueSource(strings = {"6 9,5", "6 9,4.1", "6 9,8", "3 9,5"})
+    void junction_leavesNoThorn(String third) {
+        Way forest = forest(SQUARE);
+        road(6, "-1,4 4,4");
+        road(Integer.parseInt(third.split(" ")[0]), "4,4 " + third.split(" ")[1]);
+        road(6, "4,4 4,9");
+        List<OsmPrimitive> pieces = breakUp(forest);
+        assertEquals(3, pieces.size());
+        assertNothingWithin(Integer.parseInt(third.split(" ")[0]) / 2.0, "4,4", pieces);
+    }
+
+    /** The second road goes on from 20 cm outside of the forest, and does not touch it. */
+    @Test
+    void roadThatGoesOnOutside_leavesNoThorn() {
+        Way forest = forest(SQUARE);
+        String end = (-0.2 * METRE) + ",4";
+        road(6, "9,6 " + end);
+        road(6, end + " -1,5");
+        assertNothingWithin(3, end, breakUp(forest));
+    }
+
+    /** Asserts that the edges of the pieces are at least this many meters away from a point. */
+    private void assertNothingWithin(double meters, String point, List<OsmPrimitive> pieces) {
+        EastNorth middle = node(point).getEastNorth();
+        double metre = 1 / 111319.49; // in degrees
+        for (OsmPrimitive p : pieces) {
+            for (Way w : p instanceof Relation r ? r.getMemberPrimitives(Way.class) : List.of((Way) p)) {
+                for (Pair<Node, Node> edge : w.getNodePairs(false)) {
+                    EastNorth closest = Geometry.closestPointToSegment(edge.a.getEastNorth(), edge.b.getEastNorth(), middle);
+                    assertTrue(closest.distance(middle) > (meters - 0.03) * metre, "a piece comes too close to the junction");
+                }
+            }
+        }
+    }
+
+    /** The road cuts a triangle of about 5 square meters off the corner. */
+    @Test
+    void tinyPieces_areLeftOut() {
+        Way forest = forest(SQUARE);
+        double end = (3.2 + 3 * Math.sqrt(2)) * METRE;
+        road(6, end + ",0 0," + end);
+        road(6, "-1,4 9,4");
+        List<OsmPrimitive> pieces = breakUp(forest);
+        assertEquals(2, pieces.size());
+        assertFalse(pieces.stream().anyMatch(p -> ((Way) p).containsNode(node("0,0"))));
+    }
+
+    @Test
+    void roadThatOnlyCutsOffATinyPiece_isNoReasonToBreak() {
+        Way forest = forest(SQUARE);
+        double end = (3.2 + 3 * Math.sqrt(2)) * METRE;
+        road(6, end + ",0 0," + end);
+        assertNoPlan("Can't break, that would only cut off pieces smaller than 10 m\u00b2", forest);
+    }
+
+    /** It is a little more than 10 square meters. */
+    @Test
+    void smallPiece_isKept() {
+        Way forest = forest(SQUARE);
+        double end = (4.6 + 3 * Math.sqrt(2)) * METRE;
+        road(6, end + ",0 0," + end);
+        assertEquals(2, breakUp(forest).size());
+    }
+
+    /** The forest in the loop is too small to be a piece, so it remains part of the forest around it. */
+    @Test
+    void tinyPieceInALoop_isNotCutOut() {
+        Way forest = forest(SQUARE);
+        road(2, "4,4 4,4.04 4.04,4.04 4.04,4 4,4");
+        assertNoPlan("Can't break, that would only cut off pieces smaller than 10 m\u00b2", forest);
+        road(6, "-1,6 9,6");
+        List<OsmPrimitive> pieces = breakUp(forest);
+        assertEquals(2, pieces.size());
+        assertTrue(pieces.stream().allMatch(Way.class::isInstance));
+    }
+
+    /** OSM does not accept ways with more than 2000 nodes. */
+    @Test
+    void pieceWithTooManyNodes_isRefused() {
+        Way forest = forest(SQUARE);
+        StringBuilder winding = new StringBuilder("-1,4");
+        for (int i = 0; i <= 2100; i++) {
+            winding.append(String.format(Locale.ROOT, " %.5f,%.5f", i * 8 / 2100.0, 4 + (i % 2) * 0.05));
+        }
+        road(2, winding + " 9,4");
+        assertNoPlan("Can't break, a piece would have too many nodes", forest);
+    }
+
+    private void assertNoPlan(String reason, OsmPrimitive forest) {
+        assertNull(PolygonBreaker.analyze(forest, ds));
+        assertEquals(reason, MultipolyGoneDialog.whyNoBreakPlan(forest, ds));
     }
 
     /** JTS leaves out parts of this road. */

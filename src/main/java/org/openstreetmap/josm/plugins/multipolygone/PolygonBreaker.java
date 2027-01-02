@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Predicate;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -51,6 +52,18 @@ class PolygonBreaker {
 
     private static final GeometryFactory GF = new GeometryFactory();
 
+    /** Smaller pieces are left out. */
+    private static final int MIN_PIECE_SQUARE_METERS = 10;
+
+    /** A plan, or what keeps us from breaking up the area, or neither if no road divides it. */
+    private record Result(BreakPlan plan, String problem) {
+        static final Result NOTHING = new Result(null, null);
+
+        static Result of(String problem) {
+            return new Result(null, problem);
+        }
+    }
+
     /**
      * Analyzes whether the given primitive (closed way or multipolygon relation)
      * can be split by intersecting roads.
@@ -66,7 +79,12 @@ class PolygonBreaker {
      * @return a BreakPlan, or null if no splitting is possible
      */
     static BreakPlan analyze(OsmPrimitive selected, DataSet ds) {
-        return findUnclearOutlineTags(selected).isEmpty() ? findPlan(selected, ds) : null;
+        return findUnclearOutlineTags(selected).isEmpty() ? findPlan(selected, ds).plan : null;
+    }
+
+    /** Returns why the pieces would be no good, or null if it is something else or there is a plan. */
+    static String whyNoGoodPieces(OsmPrimitive selected, DataSet ds) {
+        return findPlan(selected, ds).problem;
     }
 
     /** Returns true if the outline crosses itself, so that it is not clear what area it is. */
@@ -100,25 +118,25 @@ class PolygonBreaker {
     }
 
     /** Finds a plan without looking at the tags. */
-    private static BreakPlan findPlan(OsmPrimitive selected, DataSet ds) {
+    private static Result findPlan(OsmPrimitive selected, DataSet ds) {
         try {
             return findPlanOrFail(selected, ds);
         } catch (TopologyException e) {
             Logging.info("Multipoly-Gone: no break plan for {0}: {1}", selected.getUniqueId(), e.getMessage());
-            return null;
+            return Result.NOTHING;
         }
     }
 
-    private static BreakPlan findPlanOrFail(OsmPrimitive selected, DataSet ds) {
-        if (findParent(selected) != null) return null;
+    private static Result findPlanOrFail(OsmPrimitive selected, DataSet ds) {
+        if (findParent(selected) != null) return Result.NOTHING;
         if (selected instanceof Way way) {
-            if (way.isIncomplete() || way.isDeleted() || way.hasIncompleteNodes()) return null;
-            if (!way.isClosed() || way.getNodesCount() < 4) return null;
+            if (way.isIncomplete() || way.isDeleted() || way.hasIncompleteNodes()) return Result.NOTHING;
+            if (!way.isClosed() || way.getNodesCount() < 4) return Result.NOTHING;
             return analyzeClosedWay(way, way, ds, List.of());
         } else if (selected instanceof Relation rel) {
             return analyzeMultipolygon(rel, ds);
         }
-        return null;
+        return Result.NOTHING;
     }
 
     /**
@@ -207,7 +225,7 @@ class PolygonBreaker {
 
     /** Returns true if the area could be broken up, if it were not for the tags of its outline. */
     static boolean isOnlyStoppedByTags(OsmPrimitive area, DataSet ds) {
-        return !findUnclearOutlineTags(area).isEmpty() && findPlan(area, ds) != null;
+        return !findUnclearOutlineTags(area).isEmpty() && findPlan(area, ds).plan != null;
     }
 
     /**
@@ -224,10 +242,10 @@ class PolygonBreaker {
         return tags;
     }
 
-    private static BreakPlan analyzeMultipolygon(Relation rel, DataSet ds) {
+    private static Result analyzeMultipolygon(Relation rel, DataSet ds) {
         String type = rel.get("type");
-        if (!"multipolygon".equals(type) && !"boundary".equals(type)) return null;
-        if (rel.hasIncompleteMembers()) return null;
+        if (!"multipolygon".equals(type) && !"boundary".equals(type)) return Result.NOTHING;
+        if (rel.hasIncompleteMembers()) return Result.NOTHING;
 
         // Find outer way(s) and inner way(s)
         List<Way> outerWays = new ArrayList<>();
@@ -236,7 +254,7 @@ class PolygonBreaker {
         for (RelationMember m : rel.getMembers()) {
             if (!(m.getMember() instanceof Way w)) continue;
             if (w.isDeleted() || w.isIncomplete() || w.hasIncompleteNodes()
-                || w.getNodesCount() < 2) return null;
+                || w.getNodesCount() < 2) return Result.NOTHING;
             String role = m.getRole();
             if ("outer".equals(role) || role.isEmpty()) {
                 outerWays.add(w);
@@ -245,10 +263,10 @@ class PolygonBreaker {
             }
         }
 
-        if (outerWays.isEmpty()) return null;
+        if (outerWays.isEmpty()) return Result.NOTHING;
 
         // For now, handle single closed outer way only
-        if (outerWays.size() != 1 || !outerWays.get(0).isClosed()) return null;
+        if (outerWays.size() != 1 || !outerWays.get(0).isClosed()) return Result.NOTHING;
 
         return analyzeClosedWay(outerWays.get(0), rel, ds, innerWays);
     }
@@ -262,20 +280,20 @@ class PolygonBreaker {
      * @param ds         the dataset to search for roads
      * @param innerWays  inner ways (for multipolygons), can be empty
      */
-    private static BreakPlan analyzeClosedWay(Way polygonWay, OsmPrimitive source,
+    private static Result analyzeClosedWay(Way polygonWay, OsmPrimitive source,
                                                DataSet ds, List<Way> innerWays) {
         // 1. Convert polygon to JTS
         Polygon outerRing = wayToJtsPolygon(polygonWay);
         Geometry jtsPolygon = outerRing == null ? null : findArea(outerRing);
-        if (jtsPolygon == null) return null;
+        if (jtsPolygon == null) return Result.NOTHING;
 
         // Without knowing where the holes are, we cannot tell what the pieces should cover
         List<WayChainBuilder.Ring> holes = findHoles(innerWays);
-        if (holes == null) return null;
+        if (holes == null) return Result.NOTHING;
         Map<WayChainBuilder.Ring, Geometry> holeAreas = new LinkedHashMap<>();
         for (WayChainBuilder.Ring hole : holes) {
             Geometry area = findArea(hole);
-            if (area == null) return null;
+            if (area == null) return Result.NOTHING;
             holeAreas.put(hole, area);
         }
 
@@ -294,9 +312,9 @@ class PolygonBreaker {
             MultipolyGonePreferences.getBreakTagWidths();
 
         List<RoadChain> roadChains = findAndChainRoads(polygonWay, jtsPolygon, ds, excludeWays, tagWidths);
-        if (roadChains.isEmpty()) return null;
+        if (roadChains.isEmpty()) return Result.NOTHING;
         for (RoadChain chain : roadChains) {
-            if (chain.sourceWays.stream().anyMatch(Way::hasIncompleteNodes)) return null;
+            if (chain.sourceWays.stream().anyMatch(Way::hasIncompleteNodes)) return Result.NOTHING;
         }
 
         // 4. Buffer each road chain and build corridors
@@ -304,6 +322,7 @@ class PolygonBreaker {
 
         List<Geometry> corridorGeometries = new ArrayList<>();
         List<BreakPlan.RoadCorridor> corridors = new ArrayList<>();
+        Map<Node, List<RoadEnd>> ends = new LinkedHashMap<>();
 
         for (RoadChain chain : roadChains) {
             double width = getChainWidth(chain, tagWidths);
@@ -316,10 +335,17 @@ class PolygonBreaker {
             if (!corridor.isEmpty()) {
                 corridorGeometries.add(corridor);
                 corridors.add(new BreakPlan.RoadCorridor(chain.sourceWays, width));
+                List<Coordinate> points = List.of(CoordinateArrays.removeRepeatedPoints(jtsLine.getCoordinates()));
+                if (points.size() > 1 && !jtsLine.isClosed()) {
+                    addRoadEnd(ends, chain.nodes.get(0), points.get(1), width / 2);
+                    addRoadEnd(ends, chain.nodes.get(chain.nodes.size() - 1), points.get(points.size() - 2), width / 2);
+                }
             }
         }
+        addRoadsThatGoOnOutside(ends, roadChains, excludeWays, tagWidths);
+        corridorGeometries.addAll(createBends(ends, scale));
 
-        if (corridorGeometries.isEmpty()) return null;
+        if (corridorGeometries.isEmpty()) return Result.NOTHING;
 
         // 5. Union all corridors, and the holes: roads and holes together can divide the polygon
         double centimeter = scale.toUnits(0.01);
@@ -332,16 +358,24 @@ class PolygonBreaker {
             difference = subtract(jtsPolygon, OverlayNGRobust.union(toRemove), centimeter);
         } catch (Exception e) {
             Logging.warn("Multipoly-Gone: JTS difference failed: " + e.getMessage());
-            return null;
+            return Result.NOTHING;
         }
 
-        if (difference.isEmpty()) return null;
+        if (difference.isEmpty()) return Result.NOTHING;
 
         // 7. Extract result polygons
         List<Polygon> resultJtsPolygons = extractPolygons(difference);
         // Where a road meets a corner of the area or of a hole, rounding can leave specks
         resultJtsPolygons.removeIf(piece -> piece.getArea() < centimeter * centimeter);
-        if (resultJtsPolygons.size() <= jtsPolygon.getNumGeometries()) return null; // no actual split
+        if (resultJtsPolygons.size() <= jtsPolygon.getNumGeometries()) return Result.NOTHING; // no actual split
+
+        // Bits between a road and the edge, or between two roads, are no use to anyone
+        Predicate<Polygon> isTiny = piece -> piece.getArea() * scale.east * scale.north < MIN_PIECE_SQUARE_METERS;
+        resultJtsPolygons.removeIf(isTiny);
+        if (resultJtsPolygons.size() <= extractPolygons(jtsPolygon).stream().filter(isTiny.negate()).count()) {
+            return Result.of(tr("Can''t break, that would only cut off pieces smaller than {0} m\u00b2",
+                MIN_PIECE_SQUARE_METERS));
+        }
 
         // 8. Convert to BreakPlan with node reuse and arc simplification
         List<Node> originalNodes = new ArrayList<>(polygonWay.getNodes());
@@ -382,6 +416,11 @@ class PolygonBreaker {
                 keptInnerWays, newInnerRings));
         }
 
+        if (resultPolygons.stream().flatMap(piece -> Stream.concat(Stream.of(piece), piece.newInnerRings.stream()))
+                .anyMatch(ring -> ring.coordinates.size() > MultipolygonAnalyzer.MAX_WAY_NODES)) {
+            return Result.of(tr("Can''t break, a piece would have too many nodes"));
+        }
+
         // 9. Validate
         List<org.locationtech.jts.geom.LineString> roadLineStrings = new ArrayList<>();
         for (RoadChain chain : roadChains) {
@@ -391,15 +430,69 @@ class PolygonBreaker {
 
         if (!validate(resultJtsPolygons, roadLineStrings, centimeter * 100)) {
             Logging.info("Multipoly-Gone: break validation failed");
-            return null;
+            return Result.NOTHING;
         }
 
         // 10. Build description
         String desc = tr("{0} way(s) split polygon into {1} pieces",
             corridors.size(), resultPolygons.size());
 
-        return new BreakPlan(source, corridors, resultPolygons,
-            innerWays, cutHoles.stream().flatMap(hole -> hole.getSourceWays().stream()).toList(), desc);
+        return new Result(new BreakPlan(source, corridors, resultPolygons,
+            innerWays, cutHoles.stream().flatMap(hole -> hole.getSourceWays().stream()).toList(), desc), null);
+    }
+
+    /**
+     * Where a road ends.
+     *
+     * @param before    the point of the road before its end
+     * @param halfWidth half the width of the road in meters
+     */
+    private record RoadEnd(Coordinate before, double halfWidth) { }
+
+    private static void addRoadEnd(Map<Node, List<RoadEnd>> ends, Node node, Coordinate before, double halfWidth) {
+        ends.computeIfAbsent(node, k -> new ArrayList<>()).add(new RoadEnd(before, halfWidth));
+    }
+
+    /** A road can end right beside the area, where another one goes on that does not touch the area. */
+    private static void addRoadsThatGoOnOutside(Map<Node, List<RoadEnd>> ends, List<RoadChain> chains, Set<Way> excludeWays,
+                                                List<MultipolyGonePreferences.BreakTagWidth> tagWidths) {
+        Set<Way> known = new HashSet<>(excludeWays);
+        chains.forEach(chain -> known.addAll(chain.sourceWays));
+        ends.forEach((node, roads) -> {
+            for (Way w : node.getParentWays()) {
+                if (known.contains(w) || w.isDeleted() || w.hasIncompleteNodes()
+                    || !matchesAnyTagFilter(w, tagWidths) || isArea(w)) continue;
+                double halfWidth = getChainWidth(new RoadChain(List.of(w), w.getNodes()), tagWidths) / 2;
+                for (Node next : w.getNeighbours(node)) {
+                    roads.add(new RoadEnd(toCoordinate(next), halfWidth));
+                }
+            }
+        });
+    }
+
+    private static Coordinate toCoordinate(Node n) {
+        return new Coordinate(n.getEastNorth().east(), n.getEastNorth().north());
+    }
+
+    /**
+     * Returns what the bends cover where roads end at a junction. Each of their corridors ends square, so
+     * that on the outer side a piece could reach into the junction between them.
+     */
+    private static List<Geometry> createBends(Map<Node, List<RoadEnd>> ends, MapScale scale) {
+        List<Geometry> bends = new ArrayList<>();
+        ends.forEach((node, roads) -> {
+            Coordinate point = toCoordinate(node);
+            for (int i = 0; i < roads.size(); i++) {
+                for (int j = 0; j < i; j++) {
+                    org.locationtech.jts.geom.LineString bend = GF.createLineString(
+                        new Coordinate[] {roads.get(i).before, point, roads.get(j).before});
+                    // Two roads in the same direction just end here
+                    if (!bend.isSimple()) continue;
+                    bends.add(createCorridor(bend, Math.min(roads.get(i).halfWidth, roads.get(j).halfWidth), scale));
+                }
+            }
+        });
+        return bends;
     }
 
     /** Returns the closed rings that the inner ways form, or null if they do not. */

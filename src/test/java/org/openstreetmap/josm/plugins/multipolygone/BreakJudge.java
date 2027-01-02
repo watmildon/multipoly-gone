@@ -17,6 +17,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
+import org.locationtech.jts.algorithm.Angle;
+import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.Point;
 import org.locationtech.jts.geom.util.GeometryFixer;
@@ -42,6 +44,7 @@ final class BreakJudge {
     private final Map<OsmPrimitive, State> before = new LinkedHashMap<>();
     /** The ground that the area covers, or null if that is not clear. */
     private final Geometry ground;
+    private final Geometry inside;
     private boolean clearingsOverlap;
     /** What the roads cover at the very least, and at the very most: a road is as wide as its widest part. */
     private final Geometry narrowRoads;
@@ -50,6 +53,8 @@ final class BreakJudge {
     /** The outline crosses or touches itself, so it is fine to have no plan. */
     final boolean outlineOdd;
     private final List<String> problems = new ArrayList<>();
+    /** Pieces smaller than this many square meters are left out. */
+    private static final double TINY_PIECE = 10;
 
     BreakJudge(RandomArea map) {
         this.map = map;
@@ -72,13 +77,14 @@ final class BreakJudge {
         narrowRoads = union(narrow);
         wideRoads = union(wide);
         outlineOdd = !ringArea(map.outline).isValid();
+        inside = GeometryFixer.fix(ringArea(map.outline));
         ground = findGround();
     }
 
     /** Returns the ground that the area covers: no matter how clearings lie, there is no forest in them. */
     private Geometry findGround() {
         // If the outline crosses itself, there is forest in each of its loops
-        Geometry forest = GeometryFixer.fix(ringArea(map.outline));
+        Geometry forest = inside;
         List<Geometry> clearings = polygonize(map.holes);
         if (clearings == null) return null;
         clearings.replaceAll(GeometryFixer::fix);
@@ -109,7 +115,7 @@ final class BreakJudge {
         int count = 0;
         Geometry rest = minus(area, narrowRoads);
         for (int i = 0; i < rest.getNumGeometries(); i++) {
-            if (minus(rest.getGeometryN(i), wideRoads).getArea() > metre * metre) count++;
+            if (minus(rest.getGeometryN(i), wideRoads).getArea() > TINY_PIECE * metre * metre) count++;
         }
         return count;
     }
@@ -198,7 +204,11 @@ final class BreakJudge {
         Geometry more = minus(all, ground);
         if (isWide(more)) problems.add("covers more than before: " + percent(more.getArea()));
         Geometry lost = minus(minus(ground, all), wideRoads);
-        if (isWide(lost)) problems.add("ground lost: " + percent(lost.getArea()));
+        for (int i = 0; i < lost.getNumGeometries(); i++) {
+            Geometry part = lost.getGeometryN(i);
+            if (isWide(part) && !isTinyPiece(part, all)) problems.add("ground lost: " + percent(part.getArea()));
+        }
+        checkJunctions(pieces);
         for (Geometry piece : pieces) {
             if (countParts(piece) > 1) problems.add("road runs through a piece");
         }
@@ -223,6 +233,58 @@ final class BreakJudge {
                 problems.add("no piece uses old node " + o.getUniqueId());
             }
         }
+    }
+
+    /** Returns true for ground that is a small piece of its own, and not a part of one of the pieces. */
+    private boolean isTinyPiece(Geometry lost, Geometry pieces) {
+        if (lost.getArea() >= TINY_PIECE * metre * metre) return false;
+        // Parts of an odd outline can touch each other, and slivers can be right beside a piece
+        return outlineOdd || lost.buffer(-0.05 * metre).isEmpty() || Ground.and(lost.getBoundary(), pieces.buffer(0.02 * metre)).getLength() < 0.2 * metre;
+    }
+
+    /** Where roads meet, the pieces must stay as far away as next to the roads, and not reach into the junction. */
+    private void checkJunctions(List<Geometry> pieces) {
+        Map<Node, Set<Node>> arms = new HashMap<>();
+        Map<Node, Double> narrowest = new HashMap<>();
+        map.roads.forEach((road, width) -> {
+            for (int i = 1; i < road.getNodesCount(); i++) {
+                Node a = road.getNode(i - 1);
+                Node b = road.getNode(i);
+                if (coordinate(a).equals2D(coordinate(b))) continue;
+                arms.computeIfAbsent(a, k -> new HashSet<>()).add(b);
+                arms.computeIfAbsent(b, k -> new HashSet<>()).add(a);
+                narrowest.merge(a, width, Math::min);
+                narrowest.merge(b, width, Math::min);
+            }
+        });
+        List<Geometry> deadEnds = arms.entrySet().stream().filter(e -> e.getValue().size() == 1)
+            .map(e -> (Geometry) GF.createPoint(coordinate(e.getKey()))).toList();
+        arms.forEach((node, others) -> {
+            // Roads in the same direction just end here
+            if (others.stream().map(n -> Ground.line(node, n)).noneMatch(a -> others.stream().map(n -> Ground.line(node, n))
+                .anyMatch(b -> Math.abs(Angle.diff(Angle.angle(a.getCoordinateN(0), a.getCoordinateN(1)),
+                    Angle.angle(b.getCoordinateN(0), b.getCoordinateN(1)))) > 0.1))) return;
+            Geometry middle = GF.createPoint(coordinate(node));
+            double ownDistance = narrowest.get(node) / 2 * metre;
+            // A wide road can end soon, where a narrow one goes on
+            double distance = narrowest.entrySet().stream()
+                .filter(e -> GF.createPoint(coordinate(e.getKey())).distance(middle) < 1.5 * ownDistance)
+                .mapToDouble(e -> e.getValue() / 2 * metre).min().orElse(ownDistance);
+            if (deadEnds.stream().anyMatch(end -> end.distance(middle) < 1.5 * ownDistance)) return;
+            // Roads beside the area do not matter, and a clearing stays as it is if roads end in it
+            if (others.stream().noneMatch(n -> Ground.line(node, n).intersects(inside))) return;
+            if (map.holes.stream().anyMatch(hole -> !hole.isDeleted() && ringDistance(hole, middle) < distance)) return;
+            // Roads that divide nothing remain within a piece
+            if (pieces.stream().filter(piece -> piece.distance(middle) < distance * 0.97 - 0.02 * metre)
+                    .anyMatch(piece -> others.stream().allMatch(n ->
+                        Ground.and(Ground.line(node, n), piece).getLength() < 0.1 * metre))) {
+                problems.add("piece reaches into the junction at node " + node.getUniqueId());
+            }
+        });
+    }
+
+    private static double ringDistance(Way way, Geometry point) {
+        return GF.createLineString(way.getNodes().stream().map(Ground::coordinate).toArray(Coordinate[]::new)).distance(point);
     }
 
     private EastNorth positionOf(Node n) {
