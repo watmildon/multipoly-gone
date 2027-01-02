@@ -132,6 +132,10 @@ The filters decide which features are used to break along. Their widths only app
 
 Configured via `multipolygone.roadWidths` preference. Format: `key=value=width` entries separated by `;`.
 
+## Translations
+
+Help translate the plugin into your language on [Hosted Weblate](https://hosted.weblate.org/projects/multipoly-gone/).
+
 ## License
 
 [MIT](LICENSE). The plugin jar bundles the [JTS Topology Suite](https://github.com/locationtech/jts), used under the Eclipse Distribution License 1.0, and the typical highway widths come from [osm_guesstimator](https://github.com/PizzaTreeIsland/osm_guesstimator) (MIT). Their licence texts are in [licenses/](licenses/).
