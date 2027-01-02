@@ -254,14 +254,14 @@ class UnglueFindingsTest {
     void forestThatWouldFallApart_isLeftAlone() {
         Way forest = forest("0,0 0,3 3.95,3 3.95,5 0,5 0,8 8,8 8,5 4,5 4,3 8,3 8,0 0,0");
         road(12, "3.95,3 3.95,5");
-        assertNoPlan("Can't unglue, that would divide it", forest);
+        assertNoPlan("No plan: that would divide it", forest);
     }
 
     @Test
     void clearingBesideTheRoad_staysInside() {
         Relation forest = forestWithClearing(way("0.02,3 0.02,5 2,4 0.02,3"));
         road(10, "0,0 0,8");
-        assertNoPlan("Can't unglue, one of its inner ways is too close to the road", forest);
+        assertNoPlan("No plan: one of its inner ways is too close to the road", forest);
     }
 
     @Test
@@ -436,7 +436,7 @@ class UnglueFindingsTest {
     void outlineThatCrossesItself_isLeftAlone() {
         Way forest = forest("0,0 0,8 8,0 8,8 0,0");
         road(10, "0,0 0,8");
-        assertNoPlan("Can't unglue, its outline crosses itself", forest);
+        assertNoPlan("No plan: its outline crosses itself", forest);
     }
 
     /** Boundaries often follow roads on purpose. */
@@ -453,7 +453,7 @@ class UnglueFindingsTest {
         village.addMember(new RelationMember("outer", outline));
         add(village);
         road(10, "0,0 0,8");
-        assertNoPlan("Can't unglue, its outline is part of a boundary", forest);
+        assertNoPlan("No plan: its outline is part of a boundary", forest);
     }
 
     /** Something that is not downloaded could need the outline where it is. */

@@ -45,7 +45,7 @@ class PolygonUnglueFixer {
      * sequence, and submits to JOSM's undo/redo handler.
      */
     static void execute(UngluePlan plan) {
-        execute(List.of(plan), tr("Unglue area from centerline"));
+        execute(List.of(plan), tr("Unglue area"));
     }
 
     /**
@@ -54,7 +54,7 @@ class PolygonUnglueFixer {
      * reuse nodes created by earlier ones), then wrapped in one SequenceCommand.
      */
     static void executeAll(List<UngluePlan> plans) {
-        execute(plans, tr("Unglue all areas from centerlines"));
+        execute(plans, tr("Unglue all areas"));
     }
 
     private static void execute(List<UngluePlan> plans, String name) {

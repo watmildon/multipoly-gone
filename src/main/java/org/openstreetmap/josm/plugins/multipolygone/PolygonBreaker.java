@@ -1,6 +1,7 @@
 package org.openstreetmap.josm.plugins.multipolygone;
 
 import static org.openstreetmap.josm.tools.I18n.tr;
+import static org.openstreetmap.josm.tools.I18n.trn;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -373,7 +374,7 @@ class PolygonBreaker {
         Predicate<Polygon> isTiny = piece -> piece.getArea() * scale.east * scale.north < MIN_PIECE_SQUARE_METERS;
         resultJtsPolygons.removeIf(isTiny);
         if (resultJtsPolygons.size() <= extractPolygons(jtsPolygon).stream().filter(isTiny.negate()).count()) {
-            return Result.of(tr("Can''t break, that would only cut off pieces smaller than {0} m\u00b2",
+            return Result.of(tr("No plan: that would only cut off pieces smaller than {0} m\u00b2",
                 MIN_PIECE_SQUARE_METERS));
         }
 
@@ -418,7 +419,7 @@ class PolygonBreaker {
 
         if (resultPolygons.stream().flatMap(piece -> Stream.concat(Stream.of(piece), piece.newInnerRings.stream()))
                 .anyMatch(ring -> ring.coordinates.size() > MultipolygonAnalyzer.MAX_WAY_NODES)) {
-            return Result.of(tr("Can''t break, a piece would have too many nodes"));
+            return Result.of(tr("No plan: the result would have too many nodes"));
         }
 
         // 9. Validate
@@ -434,8 +435,7 @@ class PolygonBreaker {
         }
 
         // 10. Build description
-        String desc = tr("{0} way(s) split polygon into {1} pieces",
-            corridors.size(), resultPolygons.size());
+        String desc = trn("Breaks into {0} piece", "Breaks into {0} pieces", resultPolygons.size(), resultPolygons.size());
 
         return new Result(new BreakPlan(source, corridors, resultPolygons,
             innerWays, cutHoles.stream().flatMap(hole -> hole.getSourceWays().stream()).toList(), desc), null);

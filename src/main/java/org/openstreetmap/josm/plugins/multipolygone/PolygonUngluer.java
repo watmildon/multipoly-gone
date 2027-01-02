@@ -1,6 +1,7 @@
 package org.openstreetmap.josm.plugins.multipolygone;
 
 import static org.openstreetmap.josm.tools.I18n.tr;
+import static org.openstreetmap.josm.tools.I18n.trn;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -118,7 +119,7 @@ class PolygonUngluer {
             return findPlan(outline, selected);
         } catch (TopologyException e) {
             Logging.info("Multipoly-Gone: no unglue plan for {0}: {1}", selected.getUniqueId(), e.getMessage());
-            return Result.of(tr("Can''t unglue, its geometry is too complicated"));
+            return Result.of(tr("No plan: its geometry is too complicated"));
         }
     }
 
@@ -185,7 +186,7 @@ class PolygonUngluer {
         }
 
         if (gluedSections.isEmpty()) return Result.NOT_GLUED;
-        if (isPartOfBoundary(areaWay, source)) return Result.of(tr("Can''t unglue, its outline is part of a boundary"));
+        if (isPartOfBoundary(areaWay, source)) return Result.of(tr("No plan: its outline is part of a boundary"));
 
         List<UngluePlan.CenterlineCorridor> corridors = new ArrayList<>();
         for (Way w : gluedSections.keySet()) {
@@ -194,7 +195,7 @@ class PolygonUngluer {
         }
 
         // Stage 3: JTS buffer + difference
-        if (inside == null) return Result.of(tr("Can''t unglue, its outline crosses itself"));
+        if (inside == null) return Result.of(tr("No plan: its outline crosses itself"));
 
         List<Geometry> buffers = new ArrayList<>();
         Map<Coordinate, List<RoadEnd>> ends = new LinkedHashMap<>();
@@ -229,7 +230,7 @@ class PolygonUngluer {
 
         List<Polygon> pieces = PolygonBreaker.extractPolygons(
             PolygonBreaker.subtract(inside, OverlayNGRobust.union(buffers), centimeter));
-        if (pieces.isEmpty()) return Result.of(tr("Can''t unglue, the road covers all of it"));
+        if (pieces.isEmpty()) return Result.of(tr("No plan: the road covers all of it"));
         pieces.sort(Comparator.comparingDouble(Polygon::getArea).reversed());
         Polygon result = pieces.get(0);
 
@@ -237,7 +238,7 @@ class PolygonUngluer {
         // a square meter are left over where a road and an edge are almost parallel.
         double lost = pieces.stream().skip(1).mapToDouble(Polygon::getArea).sum()
             + GF.createPolygon(result.getExteriorRing().getCoordinates()).getArea() - result.getArea();
-        if (lost * scale.east * scale.north > 1) return Result.of(tr("Can''t unglue, that would divide it"));
+        if (lost * scale.east * scale.north > 1) return Result.of(tr("No plan: that would divide it"));
 
         if (source instanceof Relation rel) {
             String problem = findProblemWithHoles(rel, inside, result, centimeter);
@@ -247,9 +248,9 @@ class PolygonUngluer {
         // Stage 4: the new outline, in the same direction and from the same node as far as possible
         BreakPlan.ResultRing ring = PolygonBreaker.toResultRing(
             result.getExteriorRing().getCoordinates(), boundaryNodes, centimeter);
-        if (ring.coordinates.size() < 4) return Result.of(tr("Can''t unglue, the road covers all of it"));
+        if (ring.coordinates.size() < 4) return Result.of(tr("No plan: the road covers all of it"));
         if (ring.coordinates.size() > MultipolygonAnalyzer.MAX_WAY_NODES) {
-            return Result.of(tr("Can''t unglue, its outline would have too many nodes"));
+            return Result.of(tr("No plan: the result would have too many nodes"));
         }
         List<EastNorth> points = new ArrayList<>(ring.coordinates.subList(0, ring.coordinates.size() - 1));
         List<Node> reusedNodes = new ArrayList<>(ring.reusedNodes.subList(0, points.size()));
@@ -264,8 +265,7 @@ class PolygonUngluer {
         points.add(points.get(0));
         reusedNodes.add(reusedNodes.get(0));
 
-        String desc = tr("{0} centerline(s) — clipped by half-width corridor buffer",
-            corridors.size());
+        String desc = trn("Glued to {0} way", "Glued to {0} ways", corridors.size(), corridors.size());
         return new Result(new UngluePlan(source, corridors, points, reusedNodes, desc), null);
     }
 
@@ -280,19 +280,19 @@ class PolygonUngluer {
         List<Way> innerWays = rel.getMembers().stream()
             .filter(m -> m.isWay() && "inner".equals(m.getRole())).map(RelationMember::getWay).toList();
         if (innerWays.stream().anyMatch(w -> w.isIncomplete() || w.hasIncompleteNodes())) {
-            return tr("Can''t unglue, it is not completely downloaded");
+            return tr("No plan: it is not completely downloaded");
         }
         Geometry removed = GF.createMultiPolygon(PolygonBreaker.extractPolygons(
             PolygonBreaker.subtract(before, after, centimeter)).toArray(Polygon[]::new));
         List<WayChainBuilder.Ring> holes = PolygonBreaker.findHoles(innerWays);
-        if (holes == null) return tr("Can''t unglue, its inner ways do not form closed rings");
+        if (holes == null) return tr("No plan: its inner ways do not form closed rings");
         for (WayChainBuilder.Ring hole : holes) {
             Geometry area = PolygonBreaker.findArea(hole);
-            if (area == null) return tr("Can''t unglue, one of its inner ways crosses itself");
+            if (area == null) return tr("No plan: one of its inner ways crosses itself");
             if (area.isEmpty()) continue;
             Geometry sticksOut = OverlayNGRobust.overlay(removed, area, OverlayNG.INTERSECTION);
             if (!sticksOut.buffer(-centimeter).isEmpty()) {
-                return tr("Can''t unglue, one of its inner ways is too close to the road");
+                return tr("No plan: one of its inner ways is too close to the road");
             }
         }
         return null;

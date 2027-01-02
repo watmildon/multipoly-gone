@@ -1,3 +1,7 @@
 # Force LF line endings for OSM test data files to prevent
 # CRLF-induced whole-file diffs on Windows
 *.osm text eol=lf
+
+# Translations are written by Weblate
+*.po text eol=lf
+*.pot text eol=lf

@@ -26,7 +26,7 @@ Install through the standard JOSM plugin preferences:
 
 Double-click a relation in the list to zoom to it, or press **K** to select and zoom to the next one (**Shift+K** for the previous one). Both keys also work while the map has the focus, and can be changed in JOSM's keyboard shortcut settings.
 
-The box above the list shows only relations that need certain changes. For example, pick **Only chained or dissolved** and click **All Gone** to fix the straightforward ones, then review the rest one by one. While a filter is on, **All Gone** fixes only what is listed.
+The box above the list shows only relations that need certain changes. For example, pick **Only joined or dissolved** and click **All Gone** to fix the straightforward ones, then review the rest one by one. While a filter is on, **All Gone** fixes only what is listed.
 
 The **Skipped** tab shows relations that couldn't be "fixed" and why.
 
@@ -43,12 +43,12 @@ Relations with identity tags (`name`, `ref`, `wikidata`, etc.) are protected fro
 
 ## Replacing giant areas with collections of smaller areas
 
-Often landuses and other features are mapped across huge swathes of the map. It is advisable to break these into more managable components and highways and other features are typical and useful breakpoints. The "Break Polygon" tab will evaluate a selected area (closed way or mulptipolygon) and offer to break things and offset them along intervening features.
+Often landuses and other features are mapped across huge swathes of the map. It is advisable to break these into more managable components and highways and other features are typical and useful breakpoints. The **Break** tab will evaluate a selected area (closed way or mulptipolygon) and offer to break things and offset them along intervening features.
 
 1. Select the way or multipolygon you wish to break apart
 2. Open the Multipoly-Gone panel (Ctrl+Alt+M, or Windows menu > Multipoly-Gone)
-3. Select the Break Polygon tab
-4. Review the suggested breaks, hit Break
+3. Select the **Break** tab
+4. Review the suggested breaks, hit **Break**
 5. Apply the JOSM simplify command if necessary
 
 You can set which tags you think should be broken along and add estimated buffer distances in the Preferences pane of Multipoly-Gone. The set of features to break along is an open question. There is a [thread for discussing such things](https://github.com/watmildon/multipoly-gone/issues/21) are you come across new and useful ideas.

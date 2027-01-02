@@ -52,7 +52,7 @@ class PolygonBreakFixer {
         }
         try {
             Command seq = SequenceCommand.wrapIfNeeded(
-                tr("Break polygon along roads"), commands);
+                tr("Break area along roads"), commands);
             // Undo before handing to UndoRedoHandler (it will replay)
             for (int i = commands.size() - 1; i >= 0; i--) {
                 commands.get(i).undoCommand();

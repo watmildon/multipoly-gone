@@ -1,11 +1,17 @@
 package org.openstreetmap.josm.plugins.multipolygone;
 
+import static org.openstreetmap.josm.tools.I18n.marktr;
+import static org.openstreetmap.josm.tools.I18n.tr;
+
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.openstreetmap.josm.data.osm.Node;
 import org.openstreetmap.josm.data.osm.Relation;
@@ -46,63 +52,58 @@ enum FixOpType {
 
 /** Reason why a multipolygon/boundary relation was not fixable. */
 enum SkipReason {
-    INCOMPLETE_MEMBERS("Has incomplete members",
-        "Download the full relation to see all geometry"),
-    NON_WAY_MEMBER("Contains non-Way members",
-        "Remove node/relation members or reclassify them"),
-    DELETED_OR_INCOMPLETE_WAY("Contains deleted, incomplete, or degenerate ways",
-        "Fix or remove the problematic way"),
-    UNEXPECTED_WAY_ROLE("Way member has unexpected role",
-        "Way members should have role 'outer', 'inner', or empty"),
-    WAY_RUNS_BACK("A way runs back along itself (mapping error)",
-        "Remove the part that goes there and back, or the way if there is nothing else to it"),
-    OUTERS_OVERLAP("Outer rings overlap where there is a hole (mapping error)",
-        "Correct the outlines, so that it is clear what the hole is cut out of"),
-    OUTER_IS_ALSO_INNER("The same ring is an outer and an inner",
-        "Remove one of the two from the relation"),
-    NO_OUTER_WAYS("No outer ways",
-        "Add outer members to the relation"),
-    IDENTITY_PROTECTED_MULTI_COMPONENT("Identity-protected relation with disconnected components",
-        "This named/ref'd feature cannot be auto-split into separate relations"),
-    SINGLE_COMPONENT_NOT_FIXABLE("Single component, no simplification possible",
-        "Outer ways do not form valid closed rings"),
-    OUTERS_CANT_FORM_RINGS("Outer ways cannot form closed rings",
-        "Check way connectivity \u2014 endpoints may not match"),
-    CONSOLIDATED_RING_TOO_LARGE("Consolidated ring would exceed 2000 nodes",
-        "The merged way would be too large for OSM"),
-    NESTED_OUTER_RINGS("Nested outer rings detected (mapping error)",
-        "One outer ring is entirely inside another \u2014 fix the role assignments"),
-    BOUNDARY_NO_OPS("Boundary relation with nothing to consolidate",
-        "All ways are already closed \u2014 no action needed"),
-    BOUNDARY_SHARES_WAYS("Shares ways with another boundary",
-        "Neighbouring boundaries are meant to share ways \u2014 no action needed"),
-    IDENTITY_PROTECTED_NO_OPS("Identity-protected relation with no consolidation ops",
-        "It would become several ways, but a name or similar tag makes it one feature"),
-    INNER_WAYS_CANT_FORM_RINGS("Inner ways cannot form closed rings",
-        "Check inner way connectivity"),
-    INNER_RING_TOO_LARGE("Inner ring would exceed 2000 nodes",
-        "The consolidated inner way would be too large for OSM"),
-    INNER_NOT_CONTAINED_IN_OUTER("Inner ring not spatially contained in any outer",
-        "An inner ring lies outside all outer rings \u2014 check whether inner and outer are swapped"),
-    INNER_ACROSS_OUTERS("Inner ring lies across several outers",
-        "Merge the outers into one outline, or split the inner where they meet"),
-    NO_OPERATIONS_APPLICABLE("No simplification operations apply",
-        "The relation structure is too complex for automatic simplification"),
-    MULTI_COMPONENT_SPLIT_NOT_WORTHWHILE("Multi-component split has no fixable components",
-        "Components could be split but none simplify individually"),
-    HAS_PARENT_RELATION("Referenced by parent relation",
-        "This relation is a member of another relation and cannot be dissolved or split");
+    INCOMPLETE_MEMBERS(marktr("Not completely downloaded"),
+        marktr("Download the rest of the relation")),
+    NON_WAY_MEMBER(marktr("Has members that are not ways"),
+        marktr("Remove them, or check whether this should be another type of relation")),
+    DELETED_OR_INCOMPLETE_WAY(marktr("Has ways that are incomplete or have fewer than 2 nodes"),
+        marktr("Download the rest of the way, or remove the way if it is broken")),
+    UNEXPECTED_WAY_ROLE(marktr("A way has an unexpected role"),
+        marktr("The role should be \"outer\" or \"inner\", or empty")),
+    WAY_RUNS_BACK(marktr("A way runs back along itself (mapping error)"),
+        marktr("Remove the part that goes there and back, or the whole way if that is all there is")),
+    OUTERS_OVERLAP(marktr("Outer rings overlap where there is a hole (mapping error)"),
+        marktr("Correct the outlines, so that it is clear what the hole is cut out of")),
+    OUTER_IS_ALSO_INNER(marktr("The same ring is an outer and an inner (mapping error)"),
+        marktr("Remove one of the two from the relation")),
+    NO_OUTER_WAYS(marktr("No outer ways"),
+        marktr("Add the outline to the relation, with the role \"outer\"")),
+    OUTERS_CANT_FORM_RINGS(marktr("Outer ways do not form closed rings"),
+        marktr("Look for gaps between the ways")),
+    INNER_WAYS_CANT_FORM_RINGS(marktr("Inner ways do not form closed rings"),
+        marktr("Look for gaps between the ways")),
+    CONSOLIDATED_RING_TOO_LARGE(marktr("Joined way would have over 2000 nodes"),
+        marktr("OSM does not accept ways that long, so nothing needs to be done")),
+    NESTED_OUTER_RINGS(marktr("An outer ring lies inside another (mapping error)"),
+        marktr("Check whether it should be an inner")),
+    INNER_NOT_CONTAINED_IN_OUTER(marktr("An inner ring lies outside all outer rings"),
+        marktr("Check whether inner and outer are swapped")),
+    INNER_ACROSS_OUTERS(marktr("An inner ring lies across several outers"),
+        marktr("Merge the outers into one outline, or split the inner where they meet")),
+    GEOMETRY_TOO_COMPLICATED(marktr("Its geometry is too complicated"),
+        marktr("Look for outlines that cross themselves or each other")),
+    BOUNDARY_SHARES_WAYS(marktr("Shares ways with another boundary"),
+        marktr("Neighbouring boundaries are meant to share ways, so nothing needs to be done")),
+    BOUNDARY_NO_OPS(marktr("Boundary that is already as simple as it can be"),
+        marktr("Nothing needs to be done")),
+    IDENTITY_PROTECTED_NO_OPS(marktr("Has a name or similar tag, so it stays one feature"),
+        marktr("Simplifying it would turn it into several separate features")),
+    HAS_PARENT_RELATION(marktr("Member of another relation"),
+        marktr("The other relation needs it, so it cannot be dissolved or split")),
+    NO_OPERATIONS_APPLICABLE(marktr("Already as simple as it can be"),
+        marktr("Nothing needs to be done"));
 
     private final String message;
     private final String hint;
 
+    /** Both are in English, and marked for translation with marktr. */
     SkipReason(String message, String hint) {
         this.message = message;
         this.hint = hint;
     }
 
-    public String getMessage() { return message; }
-    public String getHint() { return hint; }
+    public String getMessage() { return tr(message); }
+    public String getHint() { return tr(hint); }
 }
 
 // ---- Data Classes ----
@@ -470,8 +471,23 @@ class FixPlan {
         return operations;
     }
 
+    /** What the plan does, translated, for the user to read. */
     public String getDescription() {
         return description;
+    }
+
+    /**
+     * Returns what kind of operations there are and how many things each is about. Unlike
+     * {@link #fingerprint()}, this is the same again if only new nodes or ways are different.
+     */
+    String summarize() {
+        return operations.stream().map(op -> op.getType() + " "
+                + Stream.of(op.getRings(), op.getMergedWays(), op.getComponents(), op.getDecomposedRings(),
+                        op.getConsolidatedInnerGroups())
+                    .filter(Objects::nonNull).map(list -> String.valueOf(list.size())).collect(Collectors.joining("/"))
+                + (op.getDuplicateReplacements() == null ? "" : op.getDuplicateReplacements().stream()
+                    .map(d -> d.getDuplicate().getUniqueId() + ">" + d.getSurvivor().getUniqueId()).toList()))
+            .collect(Collectors.joining(", "));
     }
 
     public boolean dissolvesRelation() {

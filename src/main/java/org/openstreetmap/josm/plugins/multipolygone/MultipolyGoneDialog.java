@@ -110,6 +110,7 @@ public class MultipolyGoneDialog extends ToggleDialog
     private final AbstractAction primaryAction;
     private final AbstractAction secondaryAction;
     private final AbstractAction downloadRefsAction;
+    private final SideButton secondaryButton;
 
     // Break Polygon tab state
     private final JLabel breakStatusLabel;
@@ -128,9 +129,10 @@ public class MultipolyGoneDialog extends ToggleDialog
 
     public MultipolyGoneDialog() {
         super(
+            // I18n: The name of the plugin
             tr("Multipoly-Gone"),
             "multipoly-gone",
-            tr("List unnecessary multipolygon relations for simplification"),
+            MultipolyGonePlugin.getSummary(),
             Shortcut.registerShortcut(
                 "subwindow:multipolygone",
                 tr("Windows: {0}", tr("Multipoly-Gone")),
@@ -168,7 +170,7 @@ public class MultipolyGoneDialog extends ToggleDialog
         });
 
         filterCombo.setToolTipText(tr("Show only relations that need these changes. "
-            + "\"All Gone\" then fixes only those."));
+            + "\"{0}\" then fixes only those.", tr("All Gone")));
         // Long names must not keep the panel from being made narrow
         filterCombo.setMinimumSize(new Dimension(0, filterCombo.getMinimumSize().height));
         filterCombo.addActionListener(e -> {
@@ -182,9 +184,9 @@ public class MultipolyGoneDialog extends ToggleDialog
 
         // Single keys that JOSM itself does not use, on all keyboard layouts (issue #32)
         nextShortcut = Shortcut.registerShortcut("multipolygone:next",
-            tr("Multipoly-Gone: {0}", tr("Next relation in list")), KeyEvent.VK_K, Shortcut.DIRECT);
+            tr("Multipoly-Gone: {0}", tr("Select and zoom to the next relation")), KeyEvent.VK_K, Shortcut.DIRECT);
         previousShortcut = Shortcut.registerShortcut("multipolygone:previous",
-            tr("Multipoly-Gone: {0}", tr("Previous relation in list")), KeyEvent.VK_K, Shortcut.SHIFT);
+            tr("Multipoly-Gone: {0}", tr("Select and zoom to the previous relation")), KeyEvent.VK_K, Shortcut.SHIFT);
         nextAction = createStepAction("next", tr("Select and zoom to the next relation"), nextShortcut, 1);
         previousAction = createStepAction("previous", tr("Select and zoom to the previous relation"),
             previousShortcut, -1);
@@ -257,7 +259,7 @@ public class MultipolyGoneDialog extends ToggleDialog
         breakPanel.add(breakScrollPane);
 
         // --- Unglue tab (Tab 4) ---
-        unglueStatusLabel = new JLabel(tr("Select an area feature glued to a road"));
+        unglueStatusLabel = new JLabel(tr("Select an area that is glued to a road"));
         unglueRunListModel = new DefaultListModel<>();
         unglueRunList = new JList<>(unglueRunListModel);
         unglueRunList.setCellRenderer(new CenterlineCorridorRenderer());
@@ -273,6 +275,7 @@ public class MultipolyGoneDialog extends ToggleDialog
         // --- Tabbed pane ---
         tabbedPane = new JTabbedPane();
         tabbedPane.addTab(tr("Simplify"), simplifyPanel);
+        // I18n: Tab and button for breaking up an area along the roads that cross it
         tabbedPane.addTab(tr("Break"), breakPanel);
         tabbedPane.addTab(tr("Unglue"), ungluePanel);
         tabbedPane.addTab(tr("Skipped"), new JScrollPane(skippedTree));
@@ -287,6 +290,7 @@ public class MultipolyGoneDialog extends ToggleDialog
         };
         new ImageProvider("dialogs", "refresh").getResource().attachImageIcon(refreshAction, true);
 
+        // I18n: Button that simplifies the selected relations, so that multipolygons are gone. A pun on "polygon".
         primaryAction = new AbstractAction(tr("Gone")) {
             @Override
             public void actionPerformed(ActionEvent e) {
@@ -295,6 +299,7 @@ public class MultipolyGoneDialog extends ToggleDialog
         };
         new ImageProvider("dialogs", "fix").getResource().attachImageIcon(primaryAction, true);
 
+        // I18n: Button that simplifies all relations in the list, see "Gone"
         secondaryAction = new AbstractAction(tr("All Gone")) {
             @Override
             public void actionPerformed(ActionEvent e) {
@@ -309,13 +314,14 @@ public class MultipolyGoneDialog extends ToggleDialog
                 downloadReferrersForSelected();
             }
         };
-        downloadRefsAction.putValue(AbstractAction.SHORT_DESCRIPTION, tr("Download Refs"));
+        downloadRefsAction.putValue(AbstractAction.SHORT_DESCRIPTION, tr("Download referrers (parent relations and ways)"));
         new ImageProvider("download").getResource().attachImageIcon(downloadRefsAction, true);
 
+        secondaryButton = new SideButton(secondaryAction);
         createLayout(tabbedPane, false, Arrays.asList(
             new SideButton(refreshAction),
             new SideButton(primaryAction),
-            new SideButton(secondaryAction),
+            secondaryButton,
             new SideButton(downloadRefsAction)
         ));
     }
@@ -442,8 +448,6 @@ public class MultipolyGoneDialog extends ToggleDialog
         int skipCount = currentSkipResults.size();
         if (fixCount == 0 && skipCount == 0) {
             setTitle(tr("Multipoly-Gone"));
-        } else if (skipCount == 0) {
-            setTitle(tr("Multipoly-Gone: {0}", fixCount));
         } else {
             setTitle(tr("Multipoly-Gone: {0} fixable, {1} skipped", fixCount, skipCount));
         }
@@ -746,11 +750,14 @@ public class MultipolyGoneDialog extends ToggleDialog
     }
 
     private int showDownloadPrompt(int primitiveCount) {
-        String message = tr("{0} primitive(s) do not have referrers downloaded.\n"
-            + "Downloading referrers is required so ways shared with other\n"
-            + "relations are not accidentally deleted or modified.", primitiveCount);
+        String message = trn(
+            "{0} object may belong to relations that are not downloaded yet.\n"
+                + "Those have to be downloaded first, so that they are not damaged.",
+            "{0} objects may belong to relations that are not downloaded yet.\n"
+                + "Those have to be downloaded first, so that they are not damaged.",
+            primitiveCount, primitiveCount);
         String[] options = {
-            tr("Download and Fix"),
+            tr("Download and fix"),
             tr("Cancel")
         };
         return JOptionPane.showOptionDialog(
@@ -950,7 +957,6 @@ public class MultipolyGoneDialog extends ToggleDialog
         // Rename buttons based on active tab
         if (onBreakTab) {
             primaryAction.putValue(AbstractAction.NAME, tr("Break"));
-            secondaryAction.putValue(AbstractAction.NAME, tr("Break All"));
         } else if (onUnglueTab) {
             primaryAction.putValue(AbstractAction.NAME, tr("Unglue"));
             secondaryAction.putValue(AbstractAction.NAME, tr("Unglue All"));
@@ -958,6 +964,8 @@ public class MultipolyGoneDialog extends ToggleDialog
             primaryAction.putValue(AbstractAction.NAME, tr("Gone"));
             secondaryAction.putValue(AbstractAction.NAME, tr("All Gone"));
         }
+
+        secondaryButton.setVisible(!onBreakTab); // there is no "Break All"
 
         // Enable/disable based on tab context
         if (onSimplifyTab) {
@@ -1211,8 +1219,8 @@ public class MultipolyGoneDialog extends ToggleDialog
             boolean isOutline = parent.isMultipolygon() && parent.getMembers().stream()
                 .anyMatch(m -> m.getMember() == area && m.isWay() && !"inner".equals(m.getRole()));
             return isOutline
-                ? tr("Select its {0} instead", name)
-                : tr("Can''t break, part of {0}", name);
+                ? tr("No plan: select {0} instead", name)
+                : tr("No plan: it is part of {0}", name);
         }
         if (isPartlyDownloaded(area)) {
             return tr("No plan: it is not completely downloaded");
@@ -1223,22 +1231,22 @@ public class MultipolyGoneDialog extends ToggleDialog
         if (area instanceof Relation rel) {
             List<WayChainBuilder.Ring> holes = PolygonBreaker.findHoles(rel.getMembers().stream()
                 .filter(m -> m.isWay() && "inner".equals(m.getRole())).map(RelationMember::getWay).toList());
-            if (holes == null) return tr("Can''t break, its inner ways do not form closed rings");
-            if (PolygonBreaker.isHoleOdd(holes)) return tr("Can''t break, one of its inner ways crosses itself");
+            if (holes == null) return tr("No plan: its inner ways do not form closed rings");
+            if (PolygonBreaker.isHoleOdd(holes)) return tr("No plan: one of its inner ways crosses itself");
         }
         if (PolygonBreaker.isOnlyStoppedByTags(area, ds)) {
             String tags = PolygonBreaker.findUnclearOutlineTags(area).entrySet().stream()
                 .map(tag -> tag.getKey() + "=" + tag.getValue()).collect(Collectors.joining(", "));
             return area instanceof Way
-                ? tr("Sort out its tags first: {0}", tags)
-                : tr("Sort out its outline first: {0}", tags);
+                ? tr("No plan: sort out its tags first: {0}", tags)
+                : tr("No plan: sort out the tags of its outer way first: {0}", tags);
         }
         String problem = PolygonBreaker.whyNoGoodPieces(area, ds);
         if (problem != null) return problem;
         if (PolygonBreaker.isOutlineOdd(area)) {
             return tr("No plan: its outline crosses itself");
         }
-        return tr("No matching intersecting ways found");
+        return tr("No road or waterway divides this area");
     }
 
     /** Returns true if members of the given area, or nodes that it consists of, are not downloaded. */
@@ -1339,20 +1347,6 @@ public class MultipolyGoneDialog extends ToggleDialog
 
     // -----------------------------------------------------------------------
 
-    /**
-     * Extracts the operation description from a FixPlan, stripping the trailing
-     * "(primaryTag)" suffix that is baked into the description string.
-     */
-    private static String getOperationDescription(FixPlan plan) {
-        String desc = plan.getDescription();
-        String primaryTag = MultipolygonAnalyzer.getPrimaryTag(plan.getRelation());
-        String suffix = " (" + primaryTag + ")";
-        if (desc.endsWith(suffix)) {
-            return desc.substring(0, desc.length() - suffix.length());
-        }
-        return desc;
-    }
-
     /** Tags that describe identity/metadata rather than the feature's topical classification. */
     private static final Set<String> NON_TOPICAL_TAGS = Set.of(
         "type", "name", "note", "description", "source", "created_by", "ref"
@@ -1379,16 +1373,15 @@ public class MultipolyGoneDialog extends ToggleDialog
 
     /**
      * Formats a relation for display in both the fixable and skipped lists.
-     * Returns "Id {id}: {name} [{identity}]" or "Id {id}: {identity}" if no name.
+     * Returns "Id {id}: {name} [{identity}]" or "Id {id}: {identity}" if no name, in English.
      */
     static String formatRelationLabel(Relation r) {
-        long id = r.getId();
-        String idStr = id < 0 ? "new" : String.valueOf(id);
         String name = r.get("name");
         String identity = formatIdentityTag(r);
 
         StringBuilder sb = new StringBuilder();
-        sb.append("Id ").append(idStr).append(": ");
+        // The ID as text, because numbers would get thousands separators
+        sb.append(r.isNew() ? tr("New relation") : tr("Id {0}", String.valueOf(r.getId()))).append(": ");
         if (name != null && !name.isEmpty()) {
             sb.append(name);
             if (!name.equals(identity) && !identity.equals("name=" + name)) {
@@ -1410,8 +1403,7 @@ public class MultipolyGoneDialog extends ToggleDialog
                 jlist, value, index, isSelected, cellHasFocus);
             if (value instanceof FixPlan fr) {
                 String relLabel = formatRelationLabel(fr.getRelation());
-                String opDesc = getOperationDescription(fr);
-                label.setText(relLabel + " \u2192 " + opDesc);
+                label.setText(relLabel + " \u2192 " + fr.getDescription());
                 label.setIcon(ImageProvider.getPadded(fr.getRelation(), ICON_SIZE));
             }
             return label;
@@ -1449,7 +1441,7 @@ public class MultipolyGoneDialog extends ToggleDialog
 
         DataSet ds = getDataSet();
         if (ds == null || selected.isEmpty()) {
-            unglueStatusLabel.setText(tr("Select an area feature glued to a road"));
+            unglueStatusLabel.setText(tr("Select an area that is glued to a road"));
             updateButtonState();
             return;
         }
@@ -1469,7 +1461,7 @@ public class MultipolyGoneDialog extends ToggleDialog
         }
 
         if (target == null) {
-            unglueStatusLabel.setText(tr("Select an area feature glued to a road"));
+            unglueStatusLabel.setText(tr("Select an area that is glued to a road"));
             updateButtonState();
             return;
         }
@@ -1494,14 +1486,14 @@ public class MultipolyGoneDialog extends ToggleDialog
         if (problem != null) return problem;
         return isMissingNodesNear(area, ds)
             ? tr("No plan: some ways here are missing nodes, download more data")
-            : tr("No glued centerline segments found");
+            : tr("Not glued to a road or waterway");
     }
 
     private static boolean confirmUnglueExperimental() {
         int choice = JOptionPane.showConfirmDialog(
             MainApplication.getMainFrame(),
-            tr("Unglue is experimental and likely buggy.\nResults require careful review before uploading.\n\nProceed?"),
-            tr("Experimental Feature"),
+            tr("Unglue is experimental. Check the result carefully before you upload it.\n\nProceed?"),
+            tr("Multipoly-Gone"),
             JOptionPane.OK_CANCEL_OPTION,
             JOptionPane.WARNING_MESSAGE);
         return choice == JOptionPane.OK_OPTION;
@@ -1623,8 +1615,7 @@ public class MultipolyGoneDialog extends ToggleDialog
                 if (name != null) {
                     text = name + " (" + text + ")";
                 }
-                text += " \u2014 " + corridor.getWidthMeters() + "m wide";
-                label.setText(text);
+                label.setText(tr("{0} \u2014 {1} m wide", text, corridor.getWidthMeters()));
             }
             return label;
         }
@@ -1644,9 +1635,9 @@ public class MultipolyGoneDialog extends ToggleDialog
                 if (name != null) {
                     text = name + " (" + text + ")";
                 }
-                text += " \u2014 " + corridor.getWidthMeters() + "m wide, "
-                    + corridor.getSourceWays().size() + " way(s)";
-                label.setText(text);
+                int ways = corridor.getSourceWays().size();
+                label.setText(trn("{0} \u2014 {1} m wide, {2} way", "{0} \u2014 {1} m wide, {2} ways",
+                    ways, text, corridor.getWidthMeters(), ways));
             }
             return label;
         }

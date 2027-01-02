@@ -54,7 +54,7 @@ record PlanFilter(Set<FixOpType> operations, boolean exact) implements Predicate
             return tr("All");
         }
         if (equals(SIMPLE)) {
-            return tr("Only chained or dissolved");
+            return tr("Only joined or dissolved");
         }
         return operations.stream().map(PlanFilter::nameOf).collect(Collectors.joining(" + "));
     }
@@ -66,9 +66,9 @@ record PlanFilter(Set<FixOpType> operations, boolean exact) implements Predicate
 
     private static String nameOf(FixOpType type) {
         return switch (type) {
-            case CONSOLIDATE_RINGS -> tr("chained");
+            case CONSOLIDATE_RINGS -> tr("rings joined");
             case CONSOLIDATE_INNERS -> tr("inners merged");
-            case DECOMPOSE_SELF_INTERSECTIONS -> tr("self-crossing split");
+            case DECOMPOSE_SELF_INTERSECTIONS -> tr("self-crossing outlines split");
             case EXTRACT_INNERS -> tr("inners extracted");
             case EXTRACT_OUTERS -> tr("outers extracted");
             case DISSOLVE -> tr("dissolved");

@@ -76,7 +76,7 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
 
     public MultipolyGonePreferences() {
         super("preferences/multipoly-gone", tr("Multipoly-Gone"),
-            tr("Settings for multipolygon dissolution"));
+            MultipolyGonePlugin.getSummary());
     }
 
     /**
@@ -211,7 +211,7 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
 
         // === Section 1: Relation Identity Protection ===
         JPanel identityPanel = new JPanel(new GridBagLayout());
-        identityPanel.setBorder(BorderFactory.createTitledBorder(tr("Relation Identity Protection")));
+        identityPanel.setBorder(BorderFactory.createTitledBorder(tr("Named features")));
         GridBagConstraints gbc = new GridBagConstraints();
         gbc.insets = new Insets(3, 5, 3, 5);
         gbc.anchor = GridBagConstraints.WEST;
@@ -222,16 +222,16 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         gbc.gridy = row++;
         gbc.gridwidth = 4;
         JLabel identityInfo = new JLabel(
-            tr("Identity tag keys (use * suffix for prefix match, e.g. name:*)"));
+            tr("Relations with any of these tags stay one feature"));
         identityInfo.setToolTipText(
-            tr("Relations with these tags represent a unified feature. "
-               + "The plugin will consolidate ways but will not dissolve or split the relation."));
+            toolTip(tr("Their ways can be joined, but the relation is not split or turned into several ways."),
+                explainTagPatterns()));
         identityPanel.add(identityInfo, gbc);
         gbc.gridwidth = 1;
 
         // Identity tags table (single column, editable)
         identityTagsTableModel = new DefaultTableModel(
-                new String[]{tr("Tag key")}, 0);
+                new String[]{tr("Tag")}, 0);
 
         String currentIdentityTags = Config.getPref().get(PREF_IDENTITY_TAGS,
             MultipolygonAnalyzer.DEFAULT_IDENTITY_TAGS);
@@ -287,17 +287,16 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
 
         // === Section 3: Unused Way Cleanup ===
         JPanel cleanupPanel = new JPanel(new GridBagLayout());
-        cleanupPanel.setBorder(BorderFactory.createTitledBorder(tr("Unused Way Cleanup")));
+        cleanupPanel.setBorder(BorderFactory.createTitledBorder(tr("Ways that are no longer needed")));
         gbc = new GridBagConstraints();
         gbc.insets = new Insets(3, 5, 3, 5);
         gbc.anchor = GridBagConstraints.WEST;
         row = 0;
 
         useDiscardableKeysCheckBox = new JCheckBox(
-            tr("Treat JOSM discardable keys as insignificant"));
+            tr("Ignore tags that JOSM removes on upload, such as created_by"));
         useDiscardableKeysCheckBox.setToolTipText(
-            tr("JOSM maintains a list of auto-generated/unimportant keys (tiger:*, created_by, odbl). "
-               + "Ways with only these keys are treated as untagged for cleanup."));
+            tr("Ways that have no other tags are deleted once nothing uses them any more."));
         useDiscardableKeysCheckBox.setSelected(
             Config.getPref().getBoolean(PREF_USE_DISCARDABLE_KEYS, true));
         addCheckBox(cleanupPanel, gbc, row++, useDiscardableKeysCheckBox);
@@ -306,12 +305,12 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         gbc.gridx = 0;
         gbc.gridy = row++;
         gbc.gridwidth = 4;
-        cleanupPanel.add(new JLabel(tr("Additional insignificant tag keys:")), gbc);
+        cleanupPanel.add(new JLabel(tr("Also ignore tags with these keys:")), gbc);
         gbc.gridwidth = 1;
 
         // Table
         insignificantTagsTableModel = new DefaultTableModel(
-                new String[]{tr("Tag key"), tr("Multipolygons"), tr("Boundaries")}, 0) {
+                new String[]{tr("Key"), tr("Multipolygons"), tr("Boundaries")}, 0) {
             @Override
             public Class<?> getColumnClass(int columnIndex) {
                 return columnIndex == 0 ? String.class : Boolean.class;
@@ -376,7 +375,7 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
 
         // === Section 4: Data Download ===
         JPanel downloadPanel = new JPanel(new GridBagLayout());
-        downloadPanel.setBorder(BorderFactory.createTitledBorder(tr("Data Download")));
+        downloadPanel.setBorder(BorderFactory.createTitledBorder(tr("Download")));
         gbc = new GridBagConstraints();
         gbc.insets = new Insets(3, 5, 3, 5);
         gbc.anchor = GridBagConstraints.WEST;
@@ -386,17 +385,16 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         gbc.gridy = row;
         gbc.gridwidth = 1;
         gbc.weightx = 0;
-        JLabel downloadLabel = new JLabel(tr("Before fixing:"));
+        JLabel downloadLabel = new JLabel(tr("If parent relations are not downloaded yet:"));
         downloadLabel.setToolTipText(
-            tr("Controls whether the plugin downloads referrers for cleanup-candidate ways before simplifying. "
-               + "Downloading ensures ways shared with other relations are not accidentally deleted."));
+            tr("They have to be known, so that nothing is deleted that they still need."));
         downloadPanel.add(downloadLabel, gbc);
 
         gbc.gridx = 1;
         gbc.gridwidth = GridBagConstraints.REMAINDER;
         gbc.weightx = 1.0;
         gbc.fill = GridBagConstraints.NONE;
-        String[] downloadOptions = {tr("Always prompt"), tr("Always download")};
+        String[] downloadOptions = {tr("Ask"), tr("Download them")};
         downloadBeforeFixCombo = new JComboBox<>(downloadOptions);
         String currentDownloadPref = Config.getPref().get(PREF_DOWNLOAD_BEFORE_FIX, "prompt");
         downloadBeforeFixCombo.setSelectedIndex("always".equals(currentDownloadPref) ? 1 : 0);
@@ -409,7 +407,7 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
 
         // === Section 5: Centerline Offset Widths ===
         JPanel breakPanel = new JPanel(new GridBagLayout());
-        breakPanel.setBorder(BorderFactory.createTitledBorder(tr("Centerline Offset Widths")));
+        breakPanel.setBorder(BorderFactory.createTitledBorder(tr("Road and waterway widths")));
         gbc = new GridBagConstraints();
         gbc.insets = new Insets(3, 5, 3, 5);
         gbc.anchor = GridBagConstraints.WEST;
@@ -419,19 +417,17 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         gbc.gridy = row++;
         gbc.gridwidth = 4;
         JLabel roadWidthsInfo = new JLabel(
-            tr("Tag filters and widths (meters) for centerline features"));
+            tr("Areas can be broken along ways with these tags, or unglued from them"));
         roadWidthsInfo.setToolTipText(
-            tr("<html>Used by both <b>Break Polygon</b> and <b>Unglue</b>.<br>"
-               + "Ways matching these tag filters are treated as centerline features.<br>"
-               + "Use <b>key=value</b> (e.g. highway=motorway) to match a specific tag,<br>"
-               + "<b>key=*</b> or <b>key</b> alone (e.g. waterway) to match any value of that key.<br>"
-               + "Width is optional \u2014 leave blank to use the default (3.5m).<br>"
-               + "The polygon boundary is offset by half the configured width.</html>"));
+            toolTip(tr("The new edge runs beside the way, at half its width."),
+                tr("These widths only count if neither the tags of the way nor its type tell how wide it is."),
+                tr("Use <b>key=value</b> for one value, or <b>key</b> for any value. "
+                    + "Without a width, it is {0} m.", DEFAULT_TAG_WIDTH)));
         breakPanel.add(roadWidthsInfo, gbc);
         gbc.gridwidth = 1;
 
         roadWidthsTableModel = new DefaultTableModel(
-                new String[]{tr("Tag filter"), tr("Width (m)")}, 0) {
+                new String[]{tr("Tag"), tr("Width (m)")}, 0) {
             @Override
             public Class<?> getColumnClass(int columnIndex) {
                 return String.class;
@@ -515,15 +511,14 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         gbc.gridy = row++;
         gbc.gridwidth = 4;
         JLabel centerlineInfo = new JLabel(
-            tr("Centerline tag keys (ways with these tags are treated as centerlines to unglue from)"));
+            tr("Also unglue areas from ways with these keys:"));
         centerlineInfo.setToolTipText(
-            tr("Area boundaries sharing nodes with ways that have these tag keys "
-               + "will be offset away from the centerline by half the feature width."));
+            tr("The new edge runs beside the way, at half its width."));
         ungluePanel.add(centerlineInfo, gbc);
         gbc.gridwidth = 1;
 
         centerlineTagsTableModel = new DefaultTableModel(
-                new String[]{tr("Tag key")}, 0);
+                new String[]{tr("Key")}, 0);
 
         String currentCenterlineTags = Config.getPref().get(PREF_CENTERLINE_TAGS,
             DEFAULT_CENTERLINE_TAGS);
@@ -574,15 +569,14 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         gbc.gridy = row++;
         gbc.gridwidth = 4;
         JLabel areaTagsInfo = new JLabel(
-            tr("Area tag keys (primitives with these tags are included in \"Unglue All\")"));
+            tr("\"{0}\" is for areas with these keys:", tr("Unglue All")));
         areaTagsInfo.setToolTipText(
-            tr("Only closed ways and relations tagged with at least one of these keys "
-               + "will be processed by \"Unglue All\". Single-selection unglue is not affected."));
+            tr("If you select an area, it can be unglued whatever its tags are."));
         ungluePanel.add(areaTagsInfo, gbc);
         gbc.gridwidth = 1;
 
         areaTagsTableModel = new DefaultTableModel(
-                new String[]{tr("Tag key")}, 0);
+                new String[]{tr("Key")}, 0);
 
         String currentAreaTags = Config.getPref().get(PREF_AREA_TAGS, DEFAULT_AREA_TAGS);
         for (String key : parseTagSet(currentAreaTags)) {
@@ -640,14 +634,14 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
 
         planOnlyCheckBox = new JCheckBox(tr("Plan only"));
         planOnlyCheckBox.setToolTipText(
-            tr("Log plans to console without executing fixes. Useful for inspecting what the plugin would do."));
+            tr("Only write to the log what would be simplified, without doing it."));
         planOnlyCheckBox.setSelected(
             Config.getPref().getBoolean(PREF_PLAN_ONLY, false));
         addCheckBox(devPanel, gbc, row++, planOnlyCheckBox);
 
         debugModeCheckBox = new JCheckBox(tr("Debug mode"));
         debugModeCheckBox.setToolTipText(
-            tr("Enable determinism checks and verbose logging."));
+            tr("Check that the analysis always comes to the same result, and log more."));
         debugModeCheckBox.setSelected(
             Config.getPref().getBoolean(PREF_DEBUG_MODE, false));
         addCheckBox(devPanel, gbc, row++, debugModeCheckBox);
@@ -667,9 +661,18 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
         gui.createPreferenceTab(this).add(outerScrollPane, tabConstraints);
     }
 
+    private static String explainTagPatterns() {
+        return tr("Use <b>key=value</b> for one value, <b>key</b> for any value, "
+            + "or <b>key:*</b> for all keys that start that way.");
+    }
+
+    private static String toolTip(String... lines) {
+        return "<html>" + String.join("<br>", lines) + "</html>";
+    }
+
     private JPanel createIgnoredPanel() {
         JPanel panel = new JPanel(new GridBagLayout());
-        panel.setBorder(BorderFactory.createTitledBorder(tr("Ignored Relations")));
+        panel.setBorder(BorderFactory.createTitledBorder(tr("Ignored relations")));
         GridBagConstraints gbc = new GridBagConstraints();
         gbc.insets = new Insets(3, 5, 3, 5);
         gbc.anchor = GridBagConstraints.WEST;
@@ -677,9 +680,7 @@ public class MultipolyGonePreferences extends DefaultTabPreferenceSetting {
 
         JLabel info = new JLabel(tr("Simplify leaves out relations with any of these tags"));
         info.setToolTipText(
-            tr("<html>They are not listed, not changed, and not shown on the Skipped tab.<br>"
-               + "Use <b>key=value</b> (e.g. boundary=administrative) for one value,<br>"
-               + "<b>key</b> (e.g. place) for any value, or <b>key:*</b> for all keys that start that way.</html>"));
+            toolTip(tr("They are not listed and not changed."), explainTagPatterns()));
         gbc.gridy = 0;
         panel.add(info, gbc);
 

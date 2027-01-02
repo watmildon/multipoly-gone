@@ -1,5 +1,8 @@
 package org.openstreetmap.josm.plugins.multipolygone;
 
+import static org.openstreetmap.josm.tools.I18n.tr;
+import static org.openstreetmap.josm.tools.I18n.trn;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -22,6 +25,7 @@ import java.util.stream.Stream;
 import org.openstreetmap.josm.data.osm.BBox;
 import org.openstreetmap.josm.data.osm.DataSet;
 import org.openstreetmap.josm.data.osm.Node;
+import org.openstreetmap.josm.data.osm.OsmPrimitive;
 import org.openstreetmap.josm.data.osm.Relation;
 import org.openstreetmap.josm.data.osm.RelationMember;
 import org.openstreetmap.josm.data.osm.Way;
@@ -220,7 +224,7 @@ public class MultipolygonAnalyzer {
                     // Merge: prepend dedup ops to the per-relation plan
                     List<FixOp> merged = new ArrayList<>(dedupPlan.getOperations());
                     merged.addAll(outcome.plan.getOperations());
-                    String desc = dedupPlan.getDescription() + " + " + outcome.plan.getDescription();
+                    String desc = dedupPlan.getDescription() + ", " + outcome.plan.getDescription();
                     fixPlans.add(new FixPlan(relation, merged, desc, outcome.plan.isBoundary()));
                 } else {
                     fixPlans.add(outcome.plan);
@@ -329,7 +333,7 @@ public class MultipolygonAnalyzer {
                     List<DuplicateWayReplacement> replacements = new ArrayList<>();
                     replacements.add(new DuplicateWayReplacement(duplicate, survivor));
                     FixOp op = new FixOp(FixOpType.DEDUPLICATE_WAYS, replacements, true);
-                    plans.add(new FixPlan(relation, List.of(op), describe(replacements.get(0)),
+                    plans.add(new FixPlan(relation, List.of(op), describe(replacements),
                         "boundary".equals(relation.get("type"))));
                 }
             }
@@ -433,9 +437,20 @@ public class MultipolygonAnalyzer {
             .allMatch(d -> replaced.contains(d.getDuplicate()));
     }
 
-    private static String describe(DuplicateWayReplacement replacement) {
-        return "Deduplicate: replace way " + replacement.getDuplicate().getUniqueId()
-            + " with " + replacement.getSurvivor().getUniqueId();
+    private static String describe(List<DuplicateWayReplacement> replacements) {
+        return trn("{0} duplicate way replaced", "{0} duplicate ways replaced", replacements.size(), replacements.size());
+    }
+
+    /** With the ID as text, because numbers would get thousands separators. */
+    private static String describe(OsmPrimitive p) {
+        String id = String.valueOf(p.getUniqueId());
+        if (p instanceof Node) return tr("node {0}", id);
+        return p instanceof Way ? tr("way {0}", id) : tr("relation {0}", id);
+    }
+
+    private static String describe(RelationMember member) {
+        return member.getRole().isEmpty() ? describe(member.getMember())
+            : tr("{0} with role \"{1}\"", describe(member.getMember()), member.getRole());
     }
 
     /** Returns true if some of the ways are outers of the relation and some are inners. */
@@ -479,7 +494,7 @@ public class MultipolygonAnalyzer {
         } catch (TopologyException e) {
             // JTS cannot work out some outlines that cross themselves
             Logging.warn("Multipoly-Gone: relation {0} cannot be analyzed: {1}", relation.getUniqueId(), e.getMessage());
-            return AnalyzeOutcome.skip(relation, SkipReason.NO_OPERATIONS_APPLICABLE, null);
+            return AnalyzeOutcome.skip(relation, SkipReason.GEOMETRY_TOO_COMPLICATED, null);
         }
     }
 
@@ -501,20 +516,17 @@ public class MultipolygonAnalyzer {
                 if (isBoundary) {
                     continue; // skip non-Way members (label nodes, admin_centre, etc.)
                 }
-                return AnalyzeOutcome.skip(relation, SkipReason.NON_WAY_MEMBER,
-                    "member type=" + member.getType() + " role=" + member.getRole());
+                return AnalyzeOutcome.skip(relation, SkipReason.NON_WAY_MEMBER, describe(member));
             }
             Way way = member.getWay();
             // A way can be complete but refer to nodes that were never downloaded (issue #33)
             if (way.isDeleted() || way.isIncomplete() || way.hasIncompleteNodes()
                     || way.getNodesCount() < 2) {
-                return AnalyzeOutcome.skip(relation, SkipReason.DELETED_OR_INCOMPLETE_WAY,
-                    "way " + way.getUniqueId());
+                return AnalyzeOutcome.skip(relation, SkipReason.DELETED_OR_INCOMPLETE_WAY, describe(way));
             }
             String role = member.getRole();
             if (!"outer".equals(role) && !"inner".equals(role) && !"".equals(role)) {
-                return AnalyzeOutcome.skip(relation, SkipReason.UNEXPECTED_WAY_ROLE,
-                    "way " + way.getUniqueId() + " role=" + role);
+                return AnalyzeOutcome.skip(relation, SkipReason.UNEXPECTED_WAY_ROLE, describe(member));
             }
             boolean isInner = "inner".equals(role);
             boolean isNew = (isInner ? innerWaySet : outerWaySet).add(way);
@@ -525,7 +537,7 @@ public class MultipolygonAnalyzer {
         }
         Way same = findInnerThatIsOuter(outerWaySet, innerWays);
         if (same != null) {
-            return AnalyzeOutcome.skip(relation, SkipReason.OUTER_IS_ALSO_INNER, "way " + same.getUniqueId());
+            return AnalyzeOutcome.skip(relation, SkipReason.OUTER_IS_ALSO_INNER, describe(same));
         }
 
         List<DuplicateWayReplacement> duplicates = removeDuplicates(outerWays);
@@ -535,16 +547,16 @@ public class MultipolygonAnalyzer {
         if ((outcome.plan != null || !duplicates.isEmpty()) && !innerWaySet.isEmpty()) {
             for (Way way : relation.getMemberPrimitives(Way.class)) {
                 if (runsBackAlongItself(way)) {
-                    return AnalyzeOutcome.skip(relation, SkipReason.WAY_RUNS_BACK, "way " + way.getUniqueId());
+                    return AnalyzeOutcome.skip(relation, SkipReason.WAY_RUNS_BACK, describe(way));
                 }
             }
         }
         if (duplicates.isEmpty()) return outcome;
         List<FixOp> ops = new ArrayList<>(List.of(new FixOp(FixOpType.DEDUPLICATE_WAYS, duplicates, true)));
-        String desc = duplicates.stream().map(MultipolygonAnalyzer::describe).collect(Collectors.joining(" + "));
+        String desc = describe(duplicates);
         if (outcome.plan != null) {
             ops.addAll(outcome.plan.getOperations());
-            desc += " + " + outcome.plan.getDescription();
+            desc += ", " + outcome.plan.getDescription();
         }
         return AnalyzeOutcome.fix(new FixPlan(relation, ops, desc, "boundary".equals(relation.get("type"))));
     }
@@ -631,11 +643,8 @@ public class MultipolygonAnalyzer {
             }
 
             // No split needed — wrap as a single-relation plan
-            String primaryTag = getPrimaryTag(relation);
-            String desc = singleComp.getDescription().isEmpty()
-                ? primaryTag
-                : singleComp.getDescription() + " (" + primaryTag + ")";
-            FixPlan singleResult = new FixPlan(relation, singleComp.getOperations(), desc, isBoundary);
+            FixPlan singleResult = new FixPlan(relation, singleComp.getOperations(),
+                singleComp.getDescription(), isBoundary);
             singleResult.validate();
             return AnalyzeOutcome.fix(singleResult);
         }
@@ -668,9 +677,9 @@ public class MultipolygonAnalyzer {
         } else if (singleSkip[0] != null) {
             reason = singleSkip[0];
         } else if (identityProtected) {
-            reason = SkipReason.IDENTITY_PROTECTED_MULTI_COMPONENT;
+            reason = SkipReason.IDENTITY_PROTECTED_NO_OPS;
         } else {
-            reason = SkipReason.SINGLE_COMPONENT_NOT_FIXABLE;
+            reason = SkipReason.NO_OPERATIONS_APPLICABLE;
         }
         if ((reason == SkipReason.BOUNDARY_NO_OPS || reason == SkipReason.NO_OPERATIONS_APPLICABLE)
                 && relation.getMembers().stream().anyMatch(m -> m.isWay() && !m.getWay().isClosed()
@@ -693,12 +702,7 @@ public class MultipolygonAnalyzer {
             return null;
         }
 
-        String primaryTag = getPrimaryTag(relation);
-        String desc = result.getDescription().isEmpty()
-            ? primaryTag
-            : result.getDescription() + " (" + primaryTag + ")";
-
-        FixPlan plan = new FixPlan(relation, result.getOperations(), desc, isBoundary);
+        FixPlan plan = new FixPlan(relation, result.getOperations(), result.getDescription(), isBoundary);
         plan.validate();
         return plan;
     }
@@ -753,7 +757,7 @@ public class MultipolygonAnalyzer {
             FixPlan plan = analyzeSingleRelation(relation, allOuters, allInners, false, false, false, skipOut);
             if (plan != null) return AnalyzeOutcome.fix(plan);
             return AnalyzeOutcome.skip(relation,
-                skipOut[0] != null ? skipOut[0] : SkipReason.SINGLE_COMPONENT_NOT_FIXABLE, null);
+                skipOut[0] != null ? skipOut[0] : SkipReason.NO_OPERATIONS_APPLICABLE, null);
         }
 
         // Build outer rings for each outer component so we can do spatial containment
@@ -856,8 +860,7 @@ public class MultipolygonAnalyzer {
                 continue;
             } else {
                 // Splitting could separate the inner from whichever outer it belongs to
-                return AnalyzeOutcome.skip(relation, SkipReason.OUTERS_CANT_FORM_RINGS,
-                    "way " + innerComp.get(0).getUniqueId());
+                return AnalyzeOutcome.skip(relation, SkipReason.OUTERS_CANT_FORM_RINGS, describe(innerComp.get(0)));
             }
             outerCompInners.get(comp).addAll(innerComp);
             if (debug) {
@@ -874,7 +877,7 @@ public class MultipolygonAnalyzer {
                 false, false, false, skipOut);
             if (plan != null) return fixUnlessStrayInnerLost(plan, strayInner);
             return AnalyzeOutcome.skip(relation,
-                skipOut[0] != null ? skipOut[0] : SkipReason.SINGLE_COMPONENT_NOT_FIXABLE, null);
+                skipOut[0] != null ? skipOut[0] : SkipReason.NO_OPERATIONS_APPLICABLE, null);
         }
 
         // Now analyze each outer component with its assigned inners
@@ -912,16 +915,14 @@ public class MultipolygonAnalyzer {
         // A split is only worthwhile if there are multiple outer components
         // and at least one component is actually fixable
         if (outerComponents.size() < 2) {
-            return AnalyzeOutcome.skip(relation, SkipReason.MULTI_COMPONENT_SPLIT_NOT_WORTHWHILE, null);
+            return AnalyzeOutcome.skip(relation, SkipReason.NO_OPERATIONS_APPLICABLE, null);
         }
         boolean anyNonNull = results.stream().anyMatch(r -> r != null);
         if (!anyNonNull) {
-            return AnalyzeOutcome.skip(relation, SkipReason.MULTI_COMPONENT_SPLIT_NOT_WORTHWHILE, null);
+            return AnalyzeOutcome.skip(relation, SkipReason.NO_OPERATIONS_APPLICABLE, null);
         }
 
-        String primaryTag = getPrimaryTag(relation);
-        String desc = String.format("split %d components (%d extracted, %d retained) (%s)",
-            outerComponents.size(), dissolvedCount, retainedCount, primaryTag);
+        String desc = describeSplit(outerComponents.size(), dissolvedCount, retainedCount);
 
         List<FixOp> ops = new ArrayList<>();
         ops.add(new FixOp(FixOpType.SPLIT_RELATION, results));
@@ -1058,15 +1059,18 @@ public class MultipolygonAnalyzer {
             }
         }
 
-        String primaryTag = getPrimaryTag(relation);
-        String desc = String.format("split %d components (%d extracted, %d retained) (%s)",
-            ringComponents.size(), dissolvedCount, retainedCount, primaryTag);
+        String desc = describeSplit(ringComponents.size(), dissolvedCount, retainedCount);
 
         List<FixOp> ops = new ArrayList<>();
         ops.add(new FixOp(FixOpType.SPLIT_RELATION, subResults));
         FixPlan plan = new FixPlan(relation, ops, desc);
         plan.validate();
         return AnalyzeOutcome.fix(plan);
+    }
+
+    private static String describeSplit(int parts, int dissolved, int kept) {
+        return trn("split into {0} part (dissolved: {1}, still relations: {2})",
+            "split into {0} parts (dissolved: {1}, still relations: {2})", parts, parts, dissolved, kept);
     }
 
     /**
@@ -1077,14 +1081,14 @@ public class MultipolygonAnalyzer {
             List<Way> outerWays, List<Way> innerWays,
             List<FixOp> ops, List<String> descParts,
             List<WayChainBuilder.Ring> outerRings,
-            boolean partialMode, boolean parentProtected, boolean identityProtected,
+            SkipReason whyPartial, boolean parentProtected, boolean identityProtected,
             SkipReason[] skipOut) {
-        if (partialMode) {
+        if (whyPartial != null) {
             if (ops.isEmpty()) {
-                if (skipOut != null) skipOut[0] = SkipReason.NO_OPERATIONS_APPLICABLE;
+                if (skipOut != null) skipOut[0] = whyPartial;
                 return null;
             }
-            descParts.add("partial improvement");
+            descParts.add(tr("rest unchanged"));
             return new ComponentResult(outerWays, innerWays, ops, false,
                 outerRings, new ArrayList<>(), String.join(", ", descParts));
         }
@@ -1093,7 +1097,7 @@ public class MultipolygonAnalyzer {
                 if (skipOut != null) skipOut[0] = SkipReason.HAS_PARENT_RELATION;
                 return null;
             }
-            descParts.add("parent-protected, kept as relation");
+            descParts.add(tr("kept as relation"));
             return new ComponentResult(outerWays, innerWays, ops, false,
                 outerRings, new ArrayList<>(), String.join(", ", descParts));
         }
@@ -1102,15 +1106,15 @@ public class MultipolygonAnalyzer {
                 if (skipOut != null) skipOut[0] = SkipReason.IDENTITY_PROTECTED_NO_OPS;
                 return null;
             }
-            descParts.add("identity-protected, kept as relation");
+            descParts.add(tr("kept as relation"));
             return new ComponentResult(outerWays, innerWays, ops, false,
                 outerRings, new ArrayList<>(), String.join(", ", descParts));
         }
         ops.add(new FixOp(FixOpType.DISSOLVE, outerRings, null));
         int count = outerRings.size();
         descParts.add(count == 1
-            ? "dissolved"
-            : count + " outers dissolved");
+            ? tr("dissolved")
+            : trn("{0} outer dissolved", "{0} outers dissolved", count, count));
         return new ComponentResult(outerWays, innerWays, ops, true,
             null, null, String.join(", ", descParts));
     }
@@ -1119,7 +1123,7 @@ public class MultipolygonAnalyzer {
      * Removes rings that would have to be chained from ways another boundary also uses.
      * Neighbouring boundaries share their ways on purpose, and joining those would leave
      * two ways on top of each other (issue #30).
-     * @return true if any rings were removed (caller should set partialMode)
+     * @return true if any rings were removed
      */
     private static boolean removeSharedBoundaryRings(List<WayChainBuilder.Ring> rings, Relation relation) {
         return rings.removeIf(ring -> !ring.isAlreadyClosed() && usesSharedBoundaryWay(ring, relation));
@@ -1141,7 +1145,7 @@ public class MultipolygonAnalyzer {
 
     /**
      * Removes oversized rings (exceeding MAX_WAY_NODES) from the list.
-     * @return true if any rings were removed (caller should set partialMode)
+     * @return true if any rings were removed
      */
     private static boolean removeOversizedRings(List<WayChainBuilder.Ring> rings) {
         List<WayChainBuilder.Ring> oversized = new ArrayList<>();
@@ -1155,6 +1159,40 @@ public class MultipolygonAnalyzer {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Removes rings that cannot be joined into one way.
+     *
+     * @param whyPartial why it is already known that not all of the relation can be simplified, or null
+     * @return the same, or the reason if that is the case from now on
+     */
+    private static SkipReason setRingsAside(List<WayChainBuilder.Ring> rings, Relation relation, SkipReason whyPartial) {
+        boolean tooLarge = removeOversizedRings(rings);
+        boolean shared = removeSharedBoundaryRings(rings, relation);
+        if (whyPartial != null || !tooLarge && !shared) return whyPartial;
+        return tooLarge ? SkipReason.CONSOLIDATED_RING_TOO_LARGE : SkipReason.BOUNDARY_SHARES_WAYS;
+    }
+
+    private static String describeJoined(int rings) {
+        return trn("{0} ring joined", "{0} rings joined", rings, rings);
+    }
+
+    /** Counts the inner rings in as well. If outer rings were joined, that is the first thing in the list. */
+    private static void describeJoinedToo(List<String> descParts, int outers, int inners) {
+        if (outers > 0) {
+            descParts.set(0, describeJoined(outers + inners));
+        } else {
+            descParts.add(describeJoined(inners));
+        }
+    }
+
+    private static String describeReused(int inners) {
+        return trn("{0} untagged inner replaced", "{0} untagged inners replaced", inners, inners);
+    }
+
+    private static String describeMerged(int inners, int result) {
+        return trn("{0} inner merged into {1}", "{0} inners merged into {1}", inners, inners, result);
     }
 
     /**
@@ -1173,7 +1211,8 @@ public class MultipolygonAnalyzer {
 
         // Partial mode: when some steps fail but others succeed, accumulate
         // whatever consolidation ops are possible and keep the relation alive.
-        boolean partialMode = false;
+        // This is the reason for it, in case there turns out to be nothing to do.
+        SkipReason whyPartial = null;
         boolean allOuterRingsKnown = true;
 
         // Try building rings from outers; if that fails, try reclassifying bridging inners
@@ -1200,7 +1239,7 @@ public class MultipolygonAnalyzer {
                 return null;
             }
             outerRings = partial.getRings();
-            partialMode = true;
+            whyPartial = SkipReason.OUTERS_CANT_FORM_RINGS;
             allOuterRingsKnown = partial.getLeftoverWays().isEmpty();
         } else {
             outerRings = ringsOpt.get();
@@ -1232,11 +1271,9 @@ public class MultipolygonAnalyzer {
         }
 
         // Check node limits on rings that need chaining — skip oversized rings
-        if (removeOversizedRings(outerRings) | removeSharedBoundaryRings(outerRings, relation)) {
-            partialMode = true;
-        }
+        whyPartial = setRingsAside(outerRings, relation, whyPartial);
         // From here on, partial mode can also be about the inners
-        boolean outersComplete = !partialMode;
+        boolean outersComplete = whyPartial == null;
 
         List<FixOp> ops = new ArrayList<>();
         List<String> descParts = new ArrayList<>();
@@ -1250,9 +1287,7 @@ public class MultipolygonAnalyzer {
         }
         if (!needsChaining.isEmpty()) {
             ops.add(new FixOp(FixOpType.CONSOLIDATE_RINGS, needsChaining, null));
-            descParts.add(needsChaining.size() == 1
-                ? "1 ring chained"
-                : needsChaining.size() + " rings chained");
+            descParts.add(describeJoined(needsChaining.size()));
         }
 
         // Check all outer rings for self-intersections and decompose
@@ -1285,7 +1320,8 @@ public class MultipolygonAnalyzer {
             int totalSubs = decompositions.stream()
                 .mapToInt(d -> d.getSubRings().size())
                 .sum();
-            descParts.add(totalSubs + " sub-rings from decomposition");
+            descParts.add(trn("self-crossing outline split into {0} ring", "self-crossing outline split into {0} rings",
+                totalSubs, totalSubs));
         }
 
         // Boundary mode: only CONSOLIDATE + DECOMPOSE for outers, plus inner consolidation.
@@ -1294,7 +1330,7 @@ public class MultipolygonAnalyzer {
             // Also consolidate inner rings if present
             if (!innerWays.isEmpty()) {
                 List<WayChainBuilder.Ring> innerRings = new ArrayList<>(holes);
-                if (!partialMode && allInnerRings.isPresent() && hasInvalidNestedOuters(outerRings, innerRings)) {
+                if (whyPartial == null && allInnerRings.isPresent() && hasInvalidNestedOuters(outerRings, innerRings)) {
                     if (skipOut != null) skipOut[0] = SkipReason.NESTED_OUTER_RINGS;
                     return null;
                 }
@@ -1308,18 +1344,14 @@ public class MultipolygonAnalyzer {
                     }
                     if (!innerNeedsChaining.isEmpty()) {
                         ops.add(new FixOp(FixOpType.CONSOLIDATE_RINGS, innerNeedsChaining, null));
-                        descParts.add(innerNeedsChaining.size() == 1
-                            ? "1 inner ring chained"
-                            : innerNeedsChaining.size() + " inner rings chained");
+                        describeJoinedToo(descParts, needsChaining.size(), innerNeedsChaining.size());
                     }
                     // Replace untagged already-closed inner rings with tagged duplicate ways
                     List<WayChainBuilder.Ring> bndInnerReusable =
                         findReusableInnerRings(innerRings, outerWays, innerWays);
                     if (!bndInnerReusable.isEmpty()) {
                         ops.add(new FixOp(FixOpType.CONSOLIDATE_RINGS, bndInnerReusable, null));
-                        descParts.add(bndInnerReusable.size() == 1
-                            ? "1 inner reused"
-                            : bndInnerReusable.size() + " inners reused");
+                        descParts.add(describeReused(bndInnerReusable.size()));
                     }
                     // Merge abutting closed inner rings
                     List<ConsolidatedInnerGroup> bndInnerConsolidations =
@@ -1329,7 +1361,7 @@ public class MultipolygonAnalyzer {
                         int totalSrc = bndInnerConsolidations.stream()
                             .mapToInt(g -> g.getSourceRings().size()).sum();
                         int resCnt = bndInnerConsolidations.size();
-                        descParts.add(totalSrc + " inners merged into " + resCnt);
+                        descParts.add(describeMerged(totalSrc, resCnt));
                     }
                 }
             }
@@ -1337,7 +1369,6 @@ public class MultipolygonAnalyzer {
                 if (skipOut != null) skipOut[0] = SkipReason.BOUNDARY_NO_OPS;
                 return null; // nothing to fix
             }
-            descParts.add("boundary updated");
             return new ComponentResult(outerWays, innerWays, ops, false,
                 outerRings, new ArrayList<>(), String.join(", ", descParts));
         }
@@ -1345,18 +1376,18 @@ public class MultipolygonAnalyzer {
         // No inners: dissolve everything (unless partial or identity-protected)
         if (innerWays.isEmpty()) {
             return tryDissolveOrRetain(outerWays, innerWays, ops, descParts,
-                outerRings, partialMode, parentProtected, identityProtected, skipOut);
+                outerRings, whyPartial, parentProtected, identityProtected, skipOut);
         }
 
         List<WayChainBuilder.Ring> innerRings = new ArrayList<>(holes);
         if (allInnerRings.isEmpty()) {
             // Not all inner ways form rings — go on with those that do
             if (!innerRings.isEmpty()) {
-                partialMode = true;
+                whyPartial = whyPartial != null ? whyPartial : SkipReason.INNER_WAYS_CANT_FORM_RINGS;
             } else {
                 // No inner rings could be formed at all — return whatever outer ops we have
                 if (!ops.isEmpty()) {
-                    descParts.add("partial improvement");
+                    descParts.add(tr("rest unchanged"));
                     return new ComponentResult(outerWays, innerWays, ops, false,
                         outerRings, new ArrayList<>(), String.join(", ", descParts));
                 }
@@ -1366,15 +1397,13 @@ public class MultipolygonAnalyzer {
         }
 
         // Check node limits on inner rings that need chaining — skip oversized
-        if (removeOversizedRings(innerRings) | removeSharedBoundaryRings(innerRings, relation)) {
-            partialMode = true;
-        }
+        whyPartial = setRingsAside(innerRings, relation, whyPartial);
 
         // Deferred nested outer check: now that inner rings are built, validate
         // that any nested outers are justified by the island-within-a-hole pattern
         // (outer > inner > outer). In partial mode, skip: incomplete ring sets
         // may give false positives.
-        if (!partialMode && hasInvalidNestedOuters(outerRings, innerRings)) {
+        if (whyPartial == null && hasInvalidNestedOuters(outerRings, innerRings)) {
             if (skipOut != null) skipOut[0] = SkipReason.NESTED_OUTER_RINGS;
             return null;
         }
@@ -1388,22 +1417,14 @@ public class MultipolygonAnalyzer {
         }
         if (!innerNeedsChaining.isEmpty()) {
             ops.add(new FixOp(FixOpType.CONSOLIDATE_RINGS, innerNeedsChaining, null));
-            int total = needsChaining.size() + innerNeedsChaining.size();
-            if (!needsChaining.isEmpty()) {
-                descParts.remove(descParts.size() - 1);
-            }
-            descParts.add(total == 1
-                ? "1 ring chained"
-                : total + " rings chained");
+            describeJoinedToo(descParts, needsChaining.size(), innerNeedsChaining.size());
         }
 
         // Replace untagged already-closed inner rings with tagged duplicate ways from the DataSet
         List<WayChainBuilder.Ring> innerReusable = findReusableInnerRings(innerRings, outerWays, innerWays);
         if (!innerReusable.isEmpty()) {
             ops.add(new FixOp(FixOpType.CONSOLIDATE_RINGS, innerReusable, null));
-            descParts.add(innerReusable.size() == 1
-                ? "1 inner reused"
-                : innerReusable.size() + " inners reused");
+            descParts.add(describeReused(innerReusable.size()));
         }
 
         // Merge abutting closed inner rings that share edges
@@ -1413,7 +1434,7 @@ public class MultipolygonAnalyzer {
             int totalSources = innerConsolidations.stream()
                 .mapToInt(g -> g.getSourceRings().size()).sum();
             int resultCount = innerConsolidations.size();
-            descParts.add(totalSources + " inners merged into " + resultCount);
+            descParts.add(describeMerged(totalSources, resultCount));
         }
 
         // Extract tagged inner rings that share a contiguous edge with any outer ring
@@ -1429,24 +1450,23 @@ public class MultipolygonAnalyzer {
             for (WayChainBuilder.Ring r : edgeSharingInners) {
                 innerWays.removeAll(r.getSourceWays());
             }
-            descParts.add(edgeSharingInners.size() == 1
-                ? "1 edge-sharing inner extracted"
-                : edgeSharingInners.size() + " edge-sharing inners extracted");
+            descParts.add(trn("{0} inner extracted", "{0} inners extracted",
+                edgeSharingInners.size(), edgeSharingInners.size()));
         }
 
         // If all inners were extracted, dissolve (same logic as no-inners case)
         if (innerRings.isEmpty()) {
             return tryDissolveOrRetain(outerWays, innerWays, ops, descParts,
-                outerRings, partialMode, parentProtected, identityProtected, skipOut);
+                outerRings, whyPartial, parentProtected, identityProtected, skipOut);
         }
 
         // In partial mode, skip dissolution/extraction/merge — just return consolidation ops
-        if (partialMode) {
+        if (whyPartial != null) {
             if (ops.isEmpty()) {
-                if (skipOut != null) skipOut[0] = SkipReason.NO_OPERATIONS_APPLICABLE;
+                if (skipOut != null) skipOut[0] = whyPartial;
                 return null;
             }
-            descParts.add("partial improvement");
+            descParts.add(tr("rest unchanged"));
             return new ComponentResult(outerWays, innerWays, ops, false,
                 outerRings, innerRings, String.join(", ", descParts));
         }
@@ -1496,9 +1516,7 @@ public class MultipolygonAnalyzer {
         // since all outers should stay in the relation as one feature
         if (!extractable.isEmpty() && !identityProtected) {
             ops.add(new FixOp(FixOpType.EXTRACT_OUTERS, extractable, null));
-            descParts.add(extractable.size() == 1
-                ? "1 outer extracted"
-                : extractable.size() + " outers extracted");
+            descParts.add(trn("{0} outer extracted", "{0} outers extracted", extractable.size(), extractable.size()));
         } else if (!extractable.isEmpty() && identityProtected) {
             // Keep extractable outers in the relation
             retained.addAll(extractable);
@@ -1524,11 +1542,9 @@ public class MultipolygonAnalyzer {
                     }
                 }
                 ops.add(new FixOp(FixOpType.TOUCHING_INNER_MERGE, null, mergeResult.mergedWays, mergeResult.newNodes));
-                if (mergeResult.mergedWays.size() == 1) {
-                    descParts.add("touching inner merged");
-                } else {
-                    descParts.add("inner split into " + mergeResult.mergedWays.size() + " ways");
-                }
+                int count = mergeResult.mergedWays.size();
+                descParts.add(count == 1 ? tr("touching inner merged")
+                    : trn("touching inner merged, leaves {0} way", "touching inner merged, leaves {0} ways", count, count));
                 return new ComponentResult(outerWays, innerWays, ops, true,
                     null, null, String.join(", ", descParts));
             }
@@ -1625,10 +1641,6 @@ public class MultipolygonAnalyzer {
         }
 
         return changed;
-    }
-
-    private static String buildDescription(List<String> parts, String primaryTag) {
-        return String.join(", ", parts) + " (" + primaryTag + ")";
     }
 
     // ---- Adjoining inner ring consolidation ----

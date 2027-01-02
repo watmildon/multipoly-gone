@@ -258,7 +258,7 @@ public class MultipolygonFixer {
 
         Logging.info("Multipoly-Gone: executing {0} commands for {1} plan(s)", allCommands.size(), plans.size());
         Command cmd = SequenceCommand.wrapIfNeeded(
-            tr("Fix multipolygon/boundary relation(s)"), allCommands);
+            tr("Simplify relations"), allCommands);
         UndoRedoHandler.getInstance().add(cmd);
         return leftAlone;
     }
@@ -457,7 +457,7 @@ public class MultipolygonFixer {
 
         // Wrap everything and add to UndoRedoHandler (which replays as a single undoable unit)
         Command cmd = SequenceCommand.wrapIfNeeded(
-            tr("Fix multipolygon/boundary relation(s)"), allCommands);
+            tr("Simplify relations"), allCommands);
         UndoRedoHandler.getInstance().add(cmd);
         return leftAlone;
     }
@@ -465,7 +465,7 @@ public class MultipolygonFixer {
     /** With the members, because the same can be left to do for other ones. */
     private static Set<String> describe(List<FixPlan> plans) {
         return plans.stream().map(plan -> plan.getRelation().getUniqueId() + " "
-                + plan.getRelation().getMemberPrimitivesList().stream().map(OsmPrimitive::getUniqueId).collect(Collectors.toList()) + " " + plan.getDescription())
+                + plan.getRelation().getMemberPrimitivesList().stream().map(OsmPrimitive::getUniqueId).collect(Collectors.toList()) + " " + plan.summarize())
             .collect(Collectors.toSet());
     }
 
@@ -517,7 +517,7 @@ public class MultipolygonFixer {
                     freshPlans.add(fresh);
                 } else if (!verifiedDedupOps.isEmpty()) {
                     freshPlans.add(new FixPlan(relation, verifiedDedupOps,
-                        "Deduplicate ways", stalePlan.isBoundary()));
+                        stalePlan.getDescription(), stalePlan.isBoundary()));
                 }
             }
         }

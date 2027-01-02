@@ -15,7 +15,8 @@ josm {
     pluginName = 'multipoly-gone'
     josmCompileVersion = 19439
     manifest {
-        description = 'Dissolve unnecessary multipolygon relations into simpler closed ways'
+        // The same text as in MultipolyGonePlugin.getSummary()
+        description = 'Simplify multipolygons, break up areas and unglue them from roads'
         mainClass = 'org.openstreetmap.josm.plugins.multipolygone.MultipolyGonePlugin'
         minJosmVersion = 19439
         iconPath = 'images/preferences/multipoly-gone.svg'
@@ -46,6 +47,7 @@ dependencies {
 
 test {
     useJUnitPlatform()
+    inputs.files(fileTree('src/main/po')) // for TranslationsTest
     jvmArgs += [
         '--add-exports=java.base/sun.security.action=ALL-UNNAMED',
         '--add-exports=java.desktop/com.sun.imageio.plugins.jpeg=ALL-UNNAMED',
@@ -72,6 +74,26 @@ jar {
     from('LICENSE') { into 'META-INF' }
     from('licenses') { into 'META-INF/licenses' }
 }
+
+// Translations (src/main/po) that are marked as needing work are left out, as compilePo would
+// take them as they are. The first entry is the header, which is often marked as well.
+def finishedTranslations = tasks.register('finishedTranslations') {
+    def unfinished = fileTree('src/main/po') { include '*.po' }
+    def finished = layout.buildDirectory.dir('i18n/finished')
+    inputs.files(unfinished)
+    outputs.dir(finished)
+    doLast {
+        delete(finished)
+        mkdir(finished)
+        unfinished.each { po ->
+            def entries = po.getText('UTF-8').replace('\r', '').split(/\n{2,}/).toList()
+            def kept = entries.withIndex().findAll { entry, i -> i == 0 || !(entry =~ /(?m)^#,.*\bfuzzy\b/) }
+            finished.get().file(po.name).asFile.setText(kept.collect { it[0] }.join('\n\n') + '\n', 'UTF-8')
+        }
+    }
+}
+sourceSets.main.i18n.po.srcDirs = [layout.buildDirectory.dir('i18n/finished')]
+tasks.named('compilePo') { dependsOn finishedTranslations }
 
 sourceSets {
     test {

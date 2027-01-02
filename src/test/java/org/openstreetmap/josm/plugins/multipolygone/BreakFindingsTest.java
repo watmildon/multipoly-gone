@@ -181,7 +181,7 @@ class BreakFindingsTest {
         Relation forest = forestWithClearing(way("3,3 5,5 5,3 3,5 3,3"));
         road(6, "-1,6 9,6");
         assertNull(PolygonBreaker.analyze(forest, ds));
-        assertEquals("Can't break, one of its inner ways crosses itself", MultipolyGoneDialog.whyNoBreakPlan(forest, ds));
+        assertEquals("No plan: one of its inner ways crosses itself", MultipolyGoneDialog.whyNoBreakPlan(forest, ds));
     }
 
     /** A road that is an area, or a platform, does not divide anything. */
@@ -258,7 +258,7 @@ class BreakFindingsTest {
         Way forest = forest(SQUARE);
         double end = (3.2 + 3 * Math.sqrt(2)) * METRE;
         road(6, end + ",0 0," + end);
-        assertNoPlan("Can't break, that would only cut off pieces smaller than 10 m\u00b2", forest);
+        assertNoPlan("No plan: that would only cut off pieces smaller than 10 m\u00b2", forest);
     }
 
     /** It is a little more than 10 square meters. */
@@ -275,7 +275,7 @@ class BreakFindingsTest {
     void tinyPieceInALoop_isNotCutOut() {
         Way forest = forest(SQUARE);
         road(2, "4,4 4,4.04 4.04,4.04 4.04,4 4,4");
-        assertNoPlan("Can't break, that would only cut off pieces smaller than 10 m\u00b2", forest);
+        assertNoPlan("No plan: that would only cut off pieces smaller than 10 m\u00b2", forest);
         road(6, "-1,6 9,6");
         List<OsmPrimitive> pieces = breakUp(forest);
         assertEquals(2, pieces.size());
@@ -291,7 +291,7 @@ class BreakFindingsTest {
             winding.append(String.format(Locale.ROOT, " %.5f,%.5f", i * 8 / 2100.0, 4 + (i % 2) * 0.05));
         }
         road(2, winding + " 9,4");
-        assertNoPlan("Can't break, a piece would have too many nodes", forest);
+        assertNoPlan("No plan: the result would have too many nodes", forest);
     }
 
     private void assertNoPlan(String reason, OsmPrimitive forest) {

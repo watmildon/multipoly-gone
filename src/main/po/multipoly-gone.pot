@@ -1,0 +1,743 @@
+# Translations of Multipoly-Gone, a plugin for JOSM.
+# This file is distributed under the same license as Multipoly-Gone (MIT).
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: multipoly-gone\n"
+"Report-Msgid-Bugs-To: https://github.com/watmildon/multipoly-gone/issues\n"
+"POT-Creation-Date: 2027-01-01 20:08-0800\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Not completely downloaded"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Download the rest of the relation"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Has members that are not ways"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Remove them, or check whether this should be another type of relation"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Has ways that are incomplete or have fewer than 2 nodes"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Download the rest of the way, or remove the way if it is broken"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "A way has an unexpected role"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "The role should be \"outer\" or \"inner\", or empty"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "A way runs back along itself (mapping error)"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid ""
+"Remove the part that goes there and back, or the whole way if that is all "
+"there is"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Outer rings overlap where there is a hole (mapping error)"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Correct the outlines, so that it is clear what the hole is cut out of"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "The same ring is an outer and an inner (mapping error)"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Remove one of the two from the relation"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "No outer ways"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Add the outline to the relation, with the role \"outer\""
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Outer ways do not form closed rings"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Look for gaps between the ways"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Inner ways do not form closed rings"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Joined way would have over 2000 nodes"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "OSM does not accept ways that long, so nothing needs to be done"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "An outer ring lies inside another (mapping error)"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Check whether it should be an inner"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "An inner ring lies outside all outer rings"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Check whether inner and outer are swapped"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "An inner ring lies across several outers"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Merge the outers into one outline, or split the inner where they meet"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Its geometry is too complicated"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Look for outlines that cross themselves or each other"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Shares ways with another boundary"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid ""
+"Neighbouring boundaries are meant to share ways, so nothing needs to be done"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Boundary that is already as simple as it can be"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Nothing needs to be done"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Has a name or similar tag, so it stays one feature"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Simplifying it would turn it into several separate features"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Member of another relation"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "The other relation needs it, so it cannot be dissolved or split"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/AnalyzerModel.java
+msgid "Already as simple as it can be"
+msgstr ""
+
+#. I18n: The name of the plugin
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Multipoly-Gone"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "Windows: {0}"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid ""
+"Show only relations that need these changes. \"{0}\" then fixes only those."
+msgstr ""
+
+#. I18n: Button that simplifies all relations in the list, see "Gone"
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "All Gone"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "Multipoly-Gone: {0}"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Select and zoom to the next relation"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Select and zoom to the previous relation"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Select a closed way or multipolygon"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Select an area that is glued to a road"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Simplify"
+msgstr ""
+
+#. I18n: Tab and button for breaking up an area along the roads that cross it
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Break"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Unglue"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Skipped"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Refresh"
+msgstr ""
+
+#. I18n: Button that simplifies the selected relations, so that multipolygons are gone. A pun on "polygon".
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Gone"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Download referrers (parent relations and ways)"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "Multipoly-Gone: {0} fixable, {1} skipped"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "Simplify ({0})"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "Simplify ({0} of {1})"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "Skipped ({0})"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid ""
+"Multipoly-Gone left {0} relation alone, because the fix would have damaged "
+"data: {1}"
+msgid_plural ""
+"Multipoly-Gone left {0} relations alone, because the fix would have damaged "
+"data: {1}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid ""
+"{0} object may belong to relations that are not downloaded yet.\n"
+"Those have to be downloaded first, so that they are not damaged."
+msgid_plural ""
+"{0} objects may belong to relations that are not downloaded yet.\n"
+"Those have to be downloaded first, so that they are not damaged."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Download and fix"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Cancel"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Unglue All"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "No plan: select {0} instead"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "No plan: it is part of {0}"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUngluer.java
+msgid "No plan: it is not completely downloaded"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "No plan: some ways here are missing nodes, download more data"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUngluer.java
+msgid "No plan: its inner ways do not form closed rings"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUngluer.java
+msgid "No plan: one of its inner ways crosses itself"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "No plan: sort out its tags first: {0}"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "No plan: sort out the tags of its outer way first: {0}"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUngluer.java
+msgid "No plan: its outline crosses itself"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "No road or waterway divides this area"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "Id {0}"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "New relation"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid "Not glued to a road or waterway"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+msgid ""
+"Unglue is experimental. Check the result carefully before you upload it.\n"
+"\n"
+"Proceed?"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "{0} — {1} m wide"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGoneDialog.java
+#, java-format
+msgid "{0} — {1} m wide, {2} way"
+msgid_plural "{0} — {1} m wide, {2} ways"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePlugin.java
+msgid "Simplify multipolygons, break up areas and unglue them from roads"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Named features"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Relations with any of these tags stay one feature"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid ""
+"Their ways can be joined, but the relation is not split or turned into "
+"several ways."
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Tag"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Add"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Remove"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Ways that are no longer needed"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Ignore tags that JOSM removes on upload, such as created_by"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid ""
+"Ways that have no other tags are deleted once nothing uses them any more."
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Also ignore tags with these keys:"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Boundaries"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Key"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Multipolygons"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Download"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "If parent relations are not downloaded yet:"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "They have to be known, so that nothing is deleted that they still need."
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Ask"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Download them"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Road and waterway widths"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Areas can be broken along ways with these tags, or unglued from them"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "The new edge runs beside the way, at half its width."
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid ""
+"These widths only count if neither the tags of the way nor its type tell how "
+"wide it is."
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+#, java-format
+msgid ""
+"Use <b>key=value</b> for one value, or <b>key</b> for any value. Without a "
+"width, it is {0} m."
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Width (m)"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Also unglue areas from ways with these keys:"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+#, java-format
+msgid "\"{0}\" is for areas with these keys:"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "If you select an area, it can be unglued whatever its tags are."
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Developer"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Plan only"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Only write to the log what would be simplified, without doing it."
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Debug mode"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Check that the analysis always comes to the same result, and log more."
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid ""
+"Use <b>key=value</b> for one value, <b>key</b> for any value, or <b>key:*</"
+"b> for all keys that start that way."
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Ignored relations"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "Simplify leaves out relations with any of these tags"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolyGonePreferences.java
+msgid "They are not listed and not changed."
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "{0} duplicate way replaced"
+msgid_plural "{0} duplicate ways replaced"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "node {0}"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "relation {0}"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "way {0}"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "{0} with role \"{1}\""
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "split into {0} part (dissolved: {1}, still relations: {2})"
+msgid_plural "split into {0} parts (dissolved: {1}, still relations: {2})"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+msgid "rest unchanged"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+msgid "kept as relation"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PlanFilter.java
+msgid "dissolved"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "{0} outer dissolved"
+msgid_plural "{0} outers dissolved"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "{0} ring joined"
+msgid_plural "{0} rings joined"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "{0} untagged inner replaced"
+msgid_plural "{0} untagged inners replaced"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "{0} inner merged into {1}"
+msgid_plural "{0} inners merged into {1}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "self-crossing outline split into {0} ring"
+msgid_plural "self-crossing outline split into {0} rings"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "{0} inner extracted"
+msgid_plural "{0} inners extracted"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "{0} outer extracted"
+msgid_plural "{0} outers extracted"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PlanFilter.java
+msgid "touching inner merged"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonAnalyzer.java
+#, java-format
+msgid "touching inner merged, leaves {0} way"
+msgid_plural "touching inner merged, leaves {0} ways"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/MultipolygonFixer.java
+msgid "Simplify relations"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PlanFilter.java
+msgid "All"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PlanFilter.java
+msgid "Only joined or dissolved"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PlanFilter.java
+msgid "rings joined"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PlanFilter.java
+msgid "inners merged"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PlanFilter.java
+msgid "self-crossing outlines split"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PlanFilter.java
+msgid "inners extracted"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PlanFilter.java
+msgid "outers extracted"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PlanFilter.java
+msgid "relation split"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PlanFilter.java
+msgid "duplicate ways replaced"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonBreakFixer.java
+msgid "Break area along roads"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonBreaker.java
+#, java-format
+msgid "No plan: that would only cut off pieces smaller than {0} m²"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonBreaker.java
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUngluer.java
+msgid "No plan: the result would have too many nodes"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonBreaker.java
+#, java-format
+msgid "Breaks into {0} piece"
+msgid_plural "Breaks into {0} pieces"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUnglueFixer.java
+msgid "Unglue area"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUnglueFixer.java
+msgid "Unglue all areas"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUngluer.java
+msgid "No plan: its geometry is too complicated"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUngluer.java
+msgid "No plan: its outline is part of a boundary"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUngluer.java
+msgid "No plan: the road covers all of it"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUngluer.java
+msgid "No plan: that would divide it"
+msgstr ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUngluer.java
+#, java-format
+msgid "Glued to {0} way"
+msgid_plural "Glued to {0} ways"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/main/java/org/openstreetmap/josm/plugins/multipolygone/PolygonUngluer.java
+msgid "No plan: one of its inner ways is too close to the road"
+msgstr ""
