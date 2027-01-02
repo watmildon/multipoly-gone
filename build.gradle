@@ -45,8 +45,18 @@ dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
 }
 
+// JOSM has its own rules for plurals and ignores those in the files. Where they differ from
+// Weblate's, this says which of Weblate's forms to use for each of JOSM's (see TranslationsTest).
+def josmPlurals = [
+    cy: [1, 2, 5, 5],
+    fa: [1],
+    sk: [2, 0, 1],
+    tr: [1]
+]
+
 test {
     useJUnitPlatform()
+    systemProperty 'josmPlurals', josmPlurals.collect { language, forms -> "$language=${forms.join(',')}" }.join(';')
     inputs.files(fileTree('src/main/po')) // for TranslationsTest
     jvmArgs += [
         '--add-exports=java.base/sun.security.action=ALL-UNNAMED',
@@ -77,18 +87,28 @@ jar {
 
 // Translations (src/main/po) that are marked as needing work are left out, as compilePo would
 // take them as they are. The first entry is the header, which is often marked as well.
+// So are plurals of which a form is missing. The forms are put in JOSM's order.
 def finishedTranslations = tasks.register('finishedTranslations') {
     def unfinished = fileTree('src/main/po') { include '*.po' }
     def finished = layout.buildDirectory.dir('i18n/finished')
     inputs.files(unfinished)
+    inputs.property('josmPlurals', josmPlurals)
     outputs.dir(finished)
     doLast {
         delete(finished)
         mkdir(finished)
         unfinished.each { po ->
             def entries = po.getText('UTF-8').replace('\r', '').split(/\n{2,}/).toList()
-            def kept = entries.withIndex().findAll { entry, i -> i == 0 || !(entry =~ /(?m)^#,.*\bfuzzy\b/) }
-            finished.get().file(po.name).asFile.setText(kept.collect { it[0] }.join('\n\n') + '\n', 'UTF-8')
+            def order = josmPlurals[po.name - '.po']
+            def kept = entries.withIndex().findAll { entry, i -> i == 0 || !(entry =~ /(?m)^#,.*\bfuzzy\b/) }.collect { it[0] }
+            kept = kept.collect { entry ->
+                def forms = (entry =~ /(?m)^msgstr\[\d+\] ((?:".*"\n?)+)/).collect { it[1].trim() }
+                if (!forms) return entry
+                if (order) forms = order.collect { forms[it] ?: '""' }
+                if (forms.contains('""')) return null
+                entry.substring(0, entry.indexOf('\nmsgstr[')) + forms.withIndex().collect { form, i -> "\nmsgstr[$i] $form" }.join('')
+            }.findAll()
+            finished.get().file(po.name).asFile.setText(kept.join('\n\n') + '\n', 'UTF-8')
         }
     }
 }
